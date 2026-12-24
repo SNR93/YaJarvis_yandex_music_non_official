@@ -141,6 +141,6 @@
 
 - `plugin.json` — манифест плагина [YaJarvis](https://github.com/newfpv/YaJarvis);
 - `main.lua` — исходный код плагина;
-- `releases/jarvis-plugin.zip` — готовый архив для установки и авто-каталога (также публикуется в [Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases));
+- `releases/1.1.8/jarvis-plugin.zip` — готовый архив для установки и авто-каталога (также публикуется в [Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases));
 - `README.md` — документация и инструкция по установке и использованию;
 - `LICENSE` — лицензия репозитория.

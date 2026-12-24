@@ -687,7 +687,7 @@ return {
 
     if req.step == "" then
       return {
-        message = "1. Откройте ссылку для входа в Яндекс: " .. OAUTH_AUTH_URL .. " 2. Подтвердите доступ. 3. Скопируйте URL перенаправления или access_token и вставьте ниже.",
+        message = "1. Откройте ссылку для входа в Яндекс:\n" .. OAUTH_AUTH_URL .. "\n2. Подтвердите доступ.\n3. Скопируйте URL перенаправления или access_token и вставьте ниже.",
         prompt = { step = "access-token", type = "password", label = "Токен или URL перенаправления" }
       }
     end

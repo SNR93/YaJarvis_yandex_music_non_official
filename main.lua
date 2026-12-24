@@ -601,6 +601,26 @@ local function disconnect_account(uid)
   return "Выполнен выход из аккаунта " .. tostring(removed.label) .. " (ID " .. tostring(removed.uid) .. ")."
 end
 
+local function account_rows_message(accounts, header)
+  local lines = {}
+  if header and header ~= "" then
+    lines[#lines + 1] = tostring(header)
+  end
+  if type(accounts) == "table" and #accounts > 0 then
+    lines[#lines + 1] = "Подключённые аккаунты:"
+    local active_token = setting("access_token")
+    for i = 1, #accounts do
+      local item = accounts[i]
+      if type(item) == "table" then
+        local mark = (active_token ~= "" and item.token == active_token) and " (активный)" or ""
+        lines[#lines + 1] = tostring(i) .. ". " .. tostring(item.label or ("Яндекс ID " .. tostring(item.uid))) ..
+          " (ID " .. tostring(item.uid) .. ")" .. mark
+      end
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
 return {
   init = function()
     if setting("access_token") ~= "" then

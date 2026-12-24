@@ -3,7 +3,7 @@
 Неофициальный Lua-плагин для **[YaJarvis](https://github.com/newfpv/YaJarvis)**, который подключает аккаунт Яндекса по OAuth-токену, отображает личные плейлисты и раздел «Мне нравится» в музыкальном плеере панели и запускает потоковое воспроизведение доступных треков без сохранения аудиофайлов на диск.
 
 - **ID плагина:** `yandex-music-snr93`
-- **Версия:** `1.1.6`
+- **Версия:** `1.1.7`
 - **Тип:** `lua` (работает на `arm64` и `armv7`, сборка не требуется)
 - **Требования:** [YaJarvis](https://github.com/newfpv/YaJarvis) `>= 0.11.0`
 - **Категория:** `media`
@@ -38,20 +38,20 @@
 
 ### Способ 1. Через веб-панель [YaJarvis](https://github.com/newfpv/YaJarvis) (рекомендуемый)
 
-1. Перейдите в раздел **[Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases)** этого репозитория и скачайте архив **`YaMusic_snr93.zip`** из последнего релиза (`v1.1.6`).
+1. Перейдите в раздел **[Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases)** этого репозитория и скачайте архив **`jarvis-plugin.zip`** из последнего релиза (`v1.1.7`).
 2. Откройте веб-панель [YaJarvis](https://github.com/newfpv/YaJarvis) (`http://<IP-колонки>:8080`) → раздел **«Плагины»**.
-3. Загрузите скачанный файл `YaMusic_snr93.zip`.
+3. Загрузите скачанный файл `jarvis-plugin.zip`.
 4. Убедитесь, что плагин **«Яндекс Музыка SNR93»** появился в списке и включён.
 
-> **Важно:** не упаковывайте внутрь архива лишнюю вложенную папку — в корне `YaMusic_snr93.zip` должны лежать файлы `plugin.json` и `main.lua`.
+> **Важно:** не переименовывайте архив и не упаковывайте внутрь лишнюю вложенную папку — в корне `jarvis-plugin.zip` должны лежать файлы `plugin.json` и `main.lua`.
 
 ### Способ 2. Вручную по ADB / SSH
 
-1. Скачайте **`YaMusic_snr93.zip`** из **[Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases)** (либо возьмите его из папки `releases/` репозитория).
+1. Скачайте **`jarvis-plugin.zip`** из **[Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases)** (либо возьмите его из папки `releases/` репозитория).
 2. Создайте каталог на колонке и распакуйте туда файлы плагина:
    ```sh
    mkdir -p /data/opt/jarvisd/plugins/yandex-music-snr93
-   unzip -o YaMusic_snr93.zip -d /data/opt/jarvisd/plugins/yandex-music-snr93
+   unzip -o jarvis-plugin.zip -d /data/opt/jarvisd/plugins/yandex-music-snr93
    ```
    Внутри должны находиться:
    ```text
@@ -141,6 +141,6 @@
 
 - `plugin.json` — манифест плагина [YaJarvis](https://github.com/newfpv/YaJarvis);
 - `main.lua` — исходный код плагина;
-- `releases/YaMusic_snr93.zip` — готовый архив для установки (также публикуется в [Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases));
+- `releases/jarvis-plugin.zip` — готовый архив для установки и авто-каталога (также публикуется в [Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases));
 - `README.md` — документация и инструкция по установке и использованию;
 - `LICENSE` — лицензия репозитория.

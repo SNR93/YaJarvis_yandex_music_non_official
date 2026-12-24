@@ -1,0 +1,21 @@
+{
+  "id": "yandex-music-snr93",
+  "name": "Яндекс Музыка SNR93",
+  "version": "1.1.5",
+  "description": "Вход в Яндекс, плейлисты и потоковое воспроизведение доступных треков.",
+  "author": "SNR93",
+  "kind": "lua",
+  "main": "main.lua",
+  "api": 1,
+  "category": "media",
+  "icon": "music",
+  "provides": ["tools", "commands", "music"],
+  "permissions": ["tools", "commands", "network", "storage", "timers"],
+  "network_allow": ["oauth.yandex.ru", "api.music.yandex.net", "api.music.yandex.ru", "*.yandex.net", "*.yandex.ru"],
+  "min_core": "0.11.0",
+  "actions": [
+    { "id": "connect", "label": "Подключить Яндекс" },
+    { "id": "show-playlists", "label": "Мои плейлисты" },
+    { "id": "disconnect", "label": "Выйти из аккаунта" }
+  ]
+}

@@ -3,7 +3,7 @@
 Неофициальный Lua-плагин для **[YaJarvis](https://github.com/newfpv/YaJarvis)**, который подключает аккаунт Яндекса по OAuth-токену, отображает личные плейлисты и раздел «Мне нравится» в музыкальном плеере панели и запускает потоковое воспроизведение доступных треков без сохранения аудиофайлов на диск.
 
 - **ID плагина:** `yandex-music-snr93`
-- **Версия:** `1.1.8`
+- **Версия:** `1.1.9`
 - **Тип:** `lua` (работает на `arm64` и `armv7`, сборка не требуется)
 - **Требования:** [YaJarvis](https://github.com/newfpv/YaJarvis) `>= 0.11.0`
 - **Категория:** `media`
@@ -38,7 +38,7 @@
 
 ### Способ 1. Через веб-панель [YaJarvis](https://github.com/newfpv/YaJarvis) (рекомендуемый)
 
-1. Перейдите в раздел **[Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases)** этого репозитория и скачайте архив **`jarvis-plugin.zip`** из последнего релиза (`v1.1.8`).
+1. Перейдите в раздел **[Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases)** этого репозитория и скачайте архив **`jarvis-plugin.zip`** из последнего релиза (`v1.1.9`).
 2. Откройте веб-панель [YaJarvis](https://github.com/newfpv/YaJarvis) (`http://<IP-колонки>:8080`) → раздел **«Плагины»**.
 3. Загрузите скачанный файл `jarvis-plugin.zip`.
 4. Убедитесь, что плагин **«Яндекс Музыка SNR93»** появился в списке и включён.
@@ -141,6 +141,6 @@
 
 - `plugin.json` — манифест плагина [YaJarvis](https://github.com/newfpv/YaJarvis);
 - `main.lua` — исходный код плагина;
-- `releases/1.1.8/jarvis-plugin.zip` — готовый архив для установки и авто-каталога (также публикуется в [Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases));
+- `releases/1.1.9/jarvis-plugin.zip` — готовый архив для установки и авто-каталога (также публикуется в [Releases](https://github.com/SNR93/YaJarvis_yandex_music_non_official/releases));
 - `README.md` — документация и инструкция по установке и использованию;
 - `LICENSE` — лицензия репозитория.

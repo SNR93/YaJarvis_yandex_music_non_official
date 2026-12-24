@@ -1,8 +1,8 @@
 {
   "id": "yandex-music-snr93",
   "name": "Яндекс Музыка SNR93",
-  "version": "1.1.8",
-  "description": "Вход в Яндекс, плейлисты и потоковое воспроизведение доступных треков.",
+  "version": "1.1.9",
+  "description": "Яндекс музыка без подписки.",
   "author": "SNR93",
   "kind": "lua",
   "main": "main.lua",

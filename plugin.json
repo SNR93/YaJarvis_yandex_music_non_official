@@ -1,7 +1,7 @@
 {
   "id": "yandex-music-snr93",
   "name": "Яндекс Музыка SNR93",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "Яндекс музыка без подписки. У вас должен быть только 1 плагин на Я.музыку!",
   "author": "SNR93",
   "kind": "lua",
@@ -27,7 +27,9 @@
     "api.music.yandex.ru",
     "*.yandex.net",
     "*.yandex.ru",
-    "slopless.art"
+    "slopless.art",
+    "raw.githubusercontent.com",
+    "*.githubusercontent.com"
   ],
   "min_core": "0.11.5",
   "actions": [

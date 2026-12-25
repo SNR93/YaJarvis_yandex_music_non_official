@@ -5,6 +5,11 @@ local OAUTH_AUTH_URL = "https://oauth.yandex.ru/authorize?response_type=token&cl
 local DOWNLOAD_SALT = "XGRlBW9FXlekgbPrRHuSiA"
 local WAVE_STATION = "user:onyourwave"
 
+-- FkCensorData: база замен зацензуренных треков
+local FCK_CENSOR_URL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list_v2.json"
+local FCK_CENSOR_TTL = 86400000 -- 24 часа в мс
+local FCK_CENSOR_TRACK_PATH = "tracks/"
+
 -- Константа для сериализации пустого JSON-массива через SDK
 local EMPTY_ARRAY_JSON = "[]"
 
@@ -17,15 +22,16 @@ local slopless_cache = {}
 local slopless_count = 0
 local slopless_retry_at = 0
 
+-- FkCensorData: кэш замен
+local fck_censor_cache = {}
+local fck_censor_loaded_at = 0
+
 -- Освобождаем таблицу кеша для сборщика мусора; на диск ничего не пишем.
 local function clear_slopless_cache()
   slopless_cache = {}
   slopless_count = 0
   slopless_retry_at = 0
 end
-
--- Флаг разработчика: при false кнопки диагностики скрыты и недоступны.
-local dev = false
 
 -- Отладка выключена по умолчанию. Журнал ограничен 10 короткими строками в RAM.
 local ai_debug = false
@@ -35,6 +41,16 @@ local function ai_log(message)
   if #ai_debug_log >= 10 then table.remove(ai_debug_log, 1) end
   ai_debug_log[#ai_debug_log + 1] = tostring(jarvis.now()) .. " | " .. message
 end
+
+-- Флаг разработчика: при false кнопки диагностики скрыты и недоступны.
+local dev = false
+
+-- Отладочный лог в журнал ядра (только при dev = true).
+local function dev_log(message)
+  if not dev then return end
+  print("[ymsnr93] " .. tostring(message))
+end
+
 
 -- Последняя диагностика потока: только короткие метаданные, без URL и токенов.
 local stream_diag = "Поток ещё не запрашивался."
@@ -272,6 +288,102 @@ local function load_wave_filters()
       if key ~= "" then ai_blocked_artists[key] = true end
     end
   end
+end
+
+-- Загружает базу FkCensorData (раз в 24 часа или принудительно)
+local function load_fck_censor_data(force)
+  local now = jarvis.now()
+  if not force and fck_censor_loaded_at > 0 and (now - fck_censor_loaded_at) < FCK_CENSOR_TTL then
+    return true
+  end
+
+  -- Пытаемся прочитать из хранилища, если в памяти пусто.
+  if not force and next(fck_censor_cache) == nil then
+    local saved = setting("fck_censor_json")
+    local saved_at = tonumber(setting("fck_censor_at")) or 0
+    if saved ~= "" and saved_at > 0 and (now - saved_at) < FCK_CENSOR_TTL then
+      local ok, data = pcall(jarvis.json.decode, saved)
+      if ok and type(data) == "table" then
+        fck_censor_cache = data
+        fck_censor_loaded_at = saved_at
+        dev_log("FkCensorData: загружено из хранилища, замен=" .. tostring(#data))
+        return true
+      end
+    end
+  end
+
+  local ok_req, response = pcall(jarvis.fetch, FCK_CENSOR_URL, {
+    method = "GET",
+    timeout_ms = 8000,
+    headers = { ["Accept"] = "application/json" }
+  })
+  if not ok_req or type(response) ~= "table" or not response.ok then
+    dev_log("FkCensorData: не удалось загрузить базу")
+    ai_log("FkCensorData: не удалось загрузить базу")
+    return false
+  end
+
+  local ok_json, data = pcall(jarvis.json.decode, response.body or "")
+  if not ok_json or type(data) ~= "table" or type(data.sources) ~= "table" then
+    dev_log("FkCensorData: некорректный JSON")
+    ai_log("FkCensorData: некорректный JSON")
+    return false
+  end
+
+  local map = {}
+  for _, source in ipairs(data.sources) do
+    if type(source) == "table" and type(source.tracksStorages) == "table" then
+      for _, storage in ipairs(source.tracksStorages) do
+        if type(storage) == "table" and type(storage.trackIds) == "table" and type(storage.urlTemplate) == "string" then
+          local template = storage.urlTemplate
+          for _, entry in ipairs(storage.trackIds) do
+            local id = nil
+            if type(entry) == "table" then
+              id = entry.id
+            elseif type(entry) == "number" or type(entry) == "string" then
+              id = entry
+            end
+            if id ~= nil then
+              local id_str = tostring(id)
+              if id_str ~= "" then
+                local url = template:gsub("%%%%", id_str)
+                if not url:match("^https?://") then
+                  url = "https://" .. url:gsub("^/+", "")
+                end
+                map[id_str] = url
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if next(map) == nil then
+    dev_log("FkCensorData: карта замен пуста")
+    ai_log("FkCensorData: карта замен пуста")
+    return false
+  end
+
+  fck_censor_cache = map
+  fck_censor_loaded_at = now
+  pcall(jarvis.store.set, "fck_censor_json", jarvis.json.encode(map))
+  pcall(jarvis.store.set, "fck_censor_at", tostring(now))
+  dev_log("FkCensorData: база загружена, замен=" .. tostring(#map))
+  ai_log("FkCensorData: загружено замен: " .. tostring(#map))
+  return true
+end
+
+-- Возвращает URL замены из FkCensorData или nil
+local function fck_censor_url_for(track_id)
+  if not track_id then return nil end
+  local id = tostring(track_id):match("^([^:]+)") or tostring(track_id)
+  if id == "" then return nil end
+  -- Ленивая загрузка, если ещё не загружали.
+  if next(fck_censor_cache) == nil then
+    pcall(load_fck_censor_data, false)
+  end
+  return fck_censor_cache[id]
 end
 
 -- Запоминает проигранный трек волны в кольцевом буфере (50 треков) и в текущем сеансе
@@ -910,10 +1022,35 @@ end
 -- Формирует подписанный URL MP3-потока.
 -- ВАЖНО: запрос к download-info идёт как веб-клиент (from=web-main + external-domain +
 -- overloading=false), чтобы Яндекс не подменял трек рекламным фрагментом.
+-- Если force_yandex == true — игнорируем FkCensorData и идём в Яндекс (используется для отката).
+-- Возвращает: url, err, source ("fck" | "yandex").
 local capture_stream_diagnostic
 local last_download_info = "Нет данных."
 local last_mp3_info = "Нет данных."
-local function resolve_stream_url(track_id)
+local function resolve_stream_url(track_id, force_yandex)
+  -- 1. Проверяем, есть ли замена без цензуры в базе FkCensorData (если не форсим Яндекс).
+  if not force_yandex then
+    local alt_url = fck_censor_url_for(track_id)
+    if alt_url then
+      dev_log("FkCensor: кандидат на замену ID=" .. tostring(track_id) .. " url=" .. tostring(alt_url))
+      local ok_head, resp = pcall(jarvis.fetch, alt_url, { method = "HEAD", timeout_ms = 5000 })
+      if ok_head and type(resp) == "table" and resp.ok then
+        dev_log("FkCensor: HEAD OK, играем замену ID=" .. tostring(track_id))
+        stream_diag = "ID=" .. tostring(track_id) .. " | FkCensorData: замена найдена, HEAD OK"
+        return alt_url, nil, "fck"
+      end
+      dev_log("FkCensor: HEAD не прошёл (ok=" .. tostring(ok_head) ..
+        ", status=" .. tostring(type(resp) == "table" and resp.status or "nil") ..
+        "), fallback на Яндекс ID=" .. tostring(track_id))
+      ai_log("FkCensorData: замена недоступна, fallback на Яндекс, ID=" .. tostring(track_id))
+    else
+      dev_log("FkCensor: замены нет, идём в Яндекс ID=" .. tostring(track_id))
+    end
+  else
+    dev_log("FkCensor: force_yandex=true, идём в Яндекс ID=" .. tostring(track_id))
+  end
+
+  -- 2. Оригинальный путь Яндекса (fallback и основной, если замены нет).
   local query = "?from=web-main&external-domain=music.yandex.ru&overloading=false"
   local data, err = get_json(
     "/tracks/" .. jarvis.urlencode(tostring(track_id)) .. "/download-info" .. query,
@@ -921,10 +1058,10 @@ local function resolve_stream_url(track_id)
   )
   last_download_info = "Нет данных."
   last_mp3_info = "Нет данных."
-  if err then return nil, err end
+  if err then return nil, err, "yandex" end
   if capture_stream_diagnostic then pcall(capture_stream_diagnostic, data) end
   local result = type(data.result) == "table" and data.result or data
-  if type(result) ~= "table" then return nil, "Яндекс не вернул варианты аудиопотока." end
+  if type(result) ~= "table" then return nil, "Яндекс не вернул варианты аудиопотока.", "yandex" end
 
   local best, best_bitrate = nil, -1
   stream_diag = "ID=" .. tostring(track_id) .. " | вариантов: " .. tostring(#result)
@@ -939,17 +1076,19 @@ local function resolve_stream_url(track_id)
     end
   end
   if not best then
-    return nil, "Яндекс не предоставил MP3-поток для этого трека в подключённом аккаунте."
+    return nil, "Яндекс не предоставил MP3-поток для этого трека в подключённом аккаунте.", "yandex"
   end
 
   local separator = best.downloadInfoUrl:find("?", 1, true) and "&" or "?"
   local ok_request, response = pcall(jarvis.fetch, best.downloadInfoUrl .. separator .. "format=json", { timeout_ms = 7000 })
   if not ok_request then
     last_mp3_info = "Ошибка запроса параметров MP3."
-    return nil, "Не удалось получить параметры аудиопотока Яндекса."
+    return nil, "Не удалось получить параметры аудиопотока Яндекса.", "yandex"
   end
   last_mp3_info = "HTTP " .. tostring(response.status)
-  if not response.ok then return nil, "Яндекс вернул HTTP " .. tostring(response.status) .. " при запросе аудиопотока." end
+  if not response.ok then
+    return nil, "Яндекс вернул HTTP " .. tostring(response.status) .. " при запросе аудиопотока.", "yandex"
+  end
 
   local host, path, timestamp, secret
   local body = tostring(response.body or "")
@@ -968,17 +1107,16 @@ local function resolve_stream_url(track_id)
     secret = xml_value(body, "s")
   end
   if type(host) ~= "string" or type(path) ~= "string" or type(timestamp) ~= "string" or type(secret) ~= "string" then
-    return nil, "Яндекс вернул некорректные параметры аудиопотока."
+    return nil, "Яндекс вернул некорректные параметры аудиопотока.", "yandex"
   end
   host = trim(host)
   path = trim(path):gsub("^/+", "")
   timestamp = trim(timestamp)
   secret = trim(secret)
   if host == "" or path == "" or timestamp == "" or secret == "" or host:find("[/@]", 1) then
-    return nil, "Яндекс вернул некорректные параметры аудиопотока."
+    return nil, "Яндекс вернул некорректные параметры аудиопотока.", "yandex"
   end
 
-  -- Замена service-10-track → web-main (как в PR #676): помогает избежать рекламной подмены.
   path = path:gsub("service%-10%-track", "web-main")
 
   local safe_host = host:match("^[%w%.%-]+$") and host:sub(1, 120) or "[скрыт]"
@@ -1003,7 +1141,7 @@ local function resolve_stream_url(track_id)
   end
   stream_diag = stream_diag .. " | MP3 " .. tostring(best_bitrate) .. " кбит/с | сервер: " .. host
   local signature = jarvis.md5(DOWNLOAD_SALT .. path .. secret)
-  return "https://" .. host .. "/get-mp3/" .. signature .. "/" .. timestamp .. "/" .. path, nil
+  return "https://" .. host .. "/get-mp3/" .. signature .. "/" .. timestamp .. "/" .. path, nil, "yandex"
 end
 
 -- Диагностика по запросу: сохраняем структуру JSON, но не секреты.
@@ -1054,21 +1192,46 @@ local function push_history(item)
   end
 end
 
--- Запускает воспроизведение конкретного трека через jarvis.audio.play и сохраняет generation
+-- Запускает воспроизведение конкретного трека через jarvis.audio.play и сохраняет generation.
+-- Если поток пришёл из FkCensorData и jarvis.audio.play упал — автоматический откат на Яндекс.
 local function play_track(track, start_sec, opts)
   opts = type(opts) == "table" and opts or {}
   local track_id = tostring(track.id or ""):match("^([^:]+)")
   if not track_id or track_id == "" then return nil, "У трека отсутствует ID." end
   stream_diag = "ID=" .. track_id .. " | запрос потока"
-  local url, err = resolve_stream_url(track_id)
+  local url, err, source = resolve_stream_url(track_id, false)
   if not url then stream_diag = stream_diag .. " | ошибка получения потока"; return nil, err end
+
   local ok_play, result = pcall(jarvis.audio.play, url, {
     start_sec = tonumber(start_sec) or 0,
     duration = tonumber(track.durationMs) and tonumber(track.durationMs) / 1000 or nil
   })
-  if not ok_play or type(result) ~= "table" or result.ok == false then
-    return nil, "Не удалось запустить потоковое воспроизведение."
+  if (not ok_play) or type(result) ~= "table" or result.ok == false then
+    -- Если это была замена FkCensorData — пробуем оригинальный поток Яндекса.
+    if source == "fck" then
+      dev_log("FkCensor: play упал, откат на Яндекс ID=" .. track_id)
+      ai_log("FkCensorData: поток не запустился, откат на Яндекс, ID=" .. track_id)
+      stream_diag = stream_diag .. " | FkCensorData не запустился, откат на Яндекс"
+      local url2, err2 = resolve_stream_url(track_id, true)
+      if url2 then
+        local ok_play2, result2 = pcall(jarvis.audio.play, url2, {
+          start_sec = tonumber(start_sec) or 0,
+          duration = tonumber(track.durationMs) and tonumber(track.durationMs) / 1000 or nil
+        })
+        if ok_play2 and type(result2) == "table" and result2.ok ~= false then
+          ok_play, result = ok_play2, result2
+          source = "yandex"
+        else
+          return nil, "Не удалось запустить ни замену, ни оригинальный поток Яндекса."
+        end
+      else
+        return nil, err2 or "Не удалось получить оригинальный поток Яндекса после сбоя замены."
+      end
+    else
+      return nil, "Не удалось запустить потоковое воспроизведение."
+    end
   end
+
   active_generation = result.generation
   pcm_released = true
   local item = build_track_item(track)
@@ -1099,7 +1262,9 @@ local function play_track(track, start_sec, opts)
       send_wave_feedback("trackStarted", track_id)
     end
   end
-  return "Включаю " .. title .. (#artists > 0 and (" — " .. table.concat(artists, ", ")) or "") .. ".", nil
+  local src_note = source == "fck" and " (без цензуры)" or ""
+  dev_log("play_track OK: ID=" .. track_id .. " source=" .. tostring(source))
+  return "Включаю " .. title .. (#artists > 0 and (" — " .. table.concat(artists, ", ")) or "") .. src_note .. ".", nil
 end
 
 -- Выбирает индекс следующего трека (по порядку или случайно из несыгранных при shuffle)
@@ -1157,7 +1322,7 @@ local function play_wave_non_ai(queue, start_index, opts)
   local idx = tonumber(start_index) or 1
   local skipped = 0
   local batch_retries = 0
-  local allow_seen = false  -- true, если текущий батч пришёл из fallback (все треки уже видели)
+  local allow_seen = false
 
   while skipped < MAX_AI_SKIPS do
     if not q[idx] then
@@ -1324,7 +1489,6 @@ local function advance_wave_or_queue(is_skip)
   end
 
   if wave_mode then
-    -- Если сессия насобирала слишком много seen — сбрасываем, чтобы fallback не упирался в лимит.
     local seen_count = 0
     for _ in pairs(wave_session_seen) do seen_count = seen_count + 1 end
     if seen_count > 30 then
@@ -1417,8 +1581,6 @@ local function music_state()
   local has_active_track = current_track ~= nil and tostring(current_track.ID or "") ~= ""
   local is_playing = (audio.playing == true or (has_active_track and audio.playing == nil and audio.ended ~= true)) and not is_paused
 
-  -- Для «Моей волны» очередь бесконечна: показываем -1 (панель трактует как ∞),
-  -- а next оставляем пустым — ядро не должно рисовать «Очередь пуста».
   local wave_queue = wave_mode and -1 or math.max(0, #playback_queue - playback_index)
   local wave_next = wave_mode and empty_array() or (#next_items > 0 and next_items or empty_array())
 
@@ -1477,6 +1639,7 @@ return {
   -- Инициализация плагина
   init = function()
     load_wave_filters()
+    pcall(load_fck_censor_data, false)
     math.randomseed((jarvis.now and jarvis.now()) or 1)
     ensure_watch_timer()
     if setting("access_token") ~= "" then
@@ -1496,6 +1659,11 @@ return {
     local q = strip_wake_prefix(norm_cmd(text))
     if q == "мои плейлисты" or q == "список моих плейлистов" or q == "плейлисты яндекс музыки" then
       return playlist_text()
+    end
+
+    if q == "обнови базу цензуры" or q == "обнови fckcensor" then
+      local ok = load_fck_censor_data(true)
+      return ok and "База замен обновлена." or "Не удалось обновить базу замен."
     end
 
     local track_query = q:match("^включи трек%s+(.+)$")
@@ -1601,9 +1769,6 @@ return {
     if req.action == "show-ai-debug" then
       return { message = #ai_debug_log > 0 and table.concat(ai_debug_log, "\n") or "Журнал ИИ пуст." }
     end
-    if req.action == "show-mp3-debug" then
-      return { message = last_mp3_info }
-    end
     if req.action == "show-mp3-debug" or req.action == "show-stream-debug" or req.action == "show-playlists" then
       if not dev then
         return { message = "Действие недоступно." }
@@ -1620,9 +1785,6 @@ return {
         " | длительность: " .. tostring(a.dur) .. " | playing: " .. tostring(a.playing) ..
         " | ended: " .. tostring(a.ended) .. " | generation: " .. tostring(a.generation) ..
         " | ошибка: " .. (a.error and a.error ~= "" and "есть" or "нет") }
-    end
-    if req.action == "show-playlists" then
-      return { message = playlist_text() }
     end
     if req.action == "disconnect" then
       jarvis.store.set("access_token", nil)
@@ -1988,7 +2150,6 @@ return {
         end
       end
 
-      -- Страховка на случай, если когда-то придёт position (как в доке).
       if target_sec == nil then
         target_sec = tonumber(args.position) or tonumber(req.position)
       end
@@ -1997,7 +2158,6 @@ return {
         return { error = "Не указана позиция для перемотки.", state = state }
       end
 
-      -- Миллисекунды большим числом (на всякий случай).
       if target_sec > 100000 then
         target_sec = target_sec / 1000
       end

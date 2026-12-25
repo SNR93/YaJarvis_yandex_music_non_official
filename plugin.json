@@ -1,7 +1,7 @@
 {
   "id": "yandex-music-snr93",
   "name": "Яндекс Музыка SNR93",
-  "version": "1.2.5",
+  "version": "1.3.1",
   "description": "Яндекс музыка без подписки. У вас должен быть только 1 плагин на Я.музыку!",
   "author": "SNR93",
   "kind": "lua",
@@ -46,10 +46,6 @@
     {
       "id": "show-ai-debug",
       "label": "Журнал ИИ-фильтра"
-    },
-    {
-      "id": "show-playlists",
-      "label": "Мои плейлисты"
     },
     {
       "id": "disconnect",

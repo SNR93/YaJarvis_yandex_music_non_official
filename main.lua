@@ -23,6 +23,10 @@ local function clear_slopless_cache()
   slopless_count = 0
   slopless_retry_at = 0
 end
+
+-- Флаг разработчика: при false кнопки диагностики скрыты и недоступны.
+local dev = false
+
 -- Отладка выключена по умолчанию. Журнал ограничен 10 короткими строками в RAM.
 local ai_debug = false
 local ai_debug_log = {}
@@ -31,6 +35,9 @@ local function ai_log(message)
   if #ai_debug_log >= 10 then table.remove(ai_debug_log, 1) end
   ai_debug_log[#ai_debug_log + 1] = tostring(jarvis.now()) .. " | " .. message
 end
+
+-- Последняя диагностика потока: только короткие метаданные, без URL и токенов.
+local stream_diag = "Поток ещё не запрашивался."
 local account_status_text = "Нужен вход в Яндекс"
 
 -- Статус карточки обновляется при входе и переключении фильтра.
@@ -45,9 +52,6 @@ end
 -- Неизвестные треки и ошибки сети не блокируют воспроизведение.
 local function slopless_is_ai(id)
   if not id or not id:match("^%d+$") then return false end
-  -- Числовой ID и одно число на запись вместо вложенной таблицы.
-  -- Знак кодирует результат: минус = ИИ, плюс = не блокировать.
-  -- Абсолютное значение хранит срок действия в миллисекундах.
   local key = tonumber(id)
   if not key then return false end
   local now = jarvis.now()
@@ -80,8 +84,6 @@ local function slopless_is_ai(id)
   ai_log("Slopless: ID=" .. id .. ", score=" .. tostring(score or "нет в базе"))
   local known = score ~= nil and score >= 0
   local blocked = known and score > SLOPLESS_THRESHOLD or false
-  -- Ограничиваем память; неизвестные результаты перепроверяем через час.
-  -- При заполнении сбрасываем кеш целиком: не нужен отдельный LRU-список.
   if not slopless_cache[key] and slopless_count >= SLOPLESS_CACHE_LIMIT then
     clear_slopless_cache()
   end
@@ -90,33 +92,34 @@ local function slopless_is_ai(id)
   slopless_cache[key] = blocked and -expires or expires
   return blocked
 end
+
 local WAVE_SEEN_LIMIT = 50
 
 -- Состояние воспроизведения и очереди (один подключённый аккаунт)
-local current_track = nil          -- Текущий трек в формате карточки плеера
-local playback_queue = {}          -- Список треков текущей очереди
-local playback_index = 0           -- Индекс текущего трека в playback_queue
-local playback_history = {}        -- История проигранных треков для перехода назад
-local paused_position = 0          -- Позиция (в секундах), на которой поставили паузу
-local is_paused = false            -- Флаг паузы со стороны плагина
-local pcm_released = true          -- Признак освобождения аудиовыхода при паузе
-local active_generation = nil      -- Поколение (generation) текущего запуска jarvis.audio.play
-local shuffle_enabled = false      -- Режим воспроизведения в разнобой
-local played_set = {}              -- Множество уже сыгранных индексов в текущем shuffle-цикле
-local liked_cache = {}             -- Кэш лайков { [track_id] = true } для отображения статуса в state
-local watch_timer_id = nil         -- ID фонового таймера контроля окончания трека
-local advancing_queue = false      -- Защита от повторного входа при автопереключении трека
+local current_track = nil
+local playback_queue = {}
+local playback_index = 0
+local playback_history = {}
+local paused_position = 0
+local is_paused = false
+local pcm_released = true
+local active_generation = nil
+local shuffle_enabled = false
+local played_set = {}
+local liked_cache = {}
+local watch_timer_id = nil
+local advancing_queue = false
 
 -- Состояние бесконечного потока «Моя волна» и фильтра ИИ-треков
-local wave_mode = false            -- true, если сейчас играет «Моя волна»
-local wave_batch_id = nil          -- Идентификатор текущей порции (batchId) ротора
-local wave_last_track_id = nil     -- ID трека, для которого уже отправлен trackStarted
-local wave_seen_ids = {}           -- { [track_id] = true } для старта с разных треков
-local wave_seen_order = {}         -- Кольцевой список последних ID треков волны (до 50)
-local wave_session_seen = {}       -- Треки, уже прозвучавшие в текущей сессии волны
-local skip_ai_in_wave = false      -- Тумблер «Меньше ИИ» (вкл/выкл)
-local ai_blocked_tracks = {}       -- Локальный чёрный список ID ИИ-треков
-local ai_blocked_artists = {}      -- Локальный чёрный список имён ИИ-артистов
+local wave_mode = false
+local wave_batch_id = nil
+local wave_last_track_id = nil
+local wave_seen_ids = {}
+local wave_seen_order = {}
+local wave_session_seen = {}
+local skip_ai_in_wave = false
+local ai_blocked_tracks = {}
+local ai_blocked_artists = {}
 
 -- Возвращает пустой массив, совместимый с JSON-кодированием YaJarvis
 local function empty_array()
@@ -180,6 +183,8 @@ local function safe_network_error(value)
 end
 
 -- Универсальный HTTP-запрос к API Яндекс Музыки с обработкой ошибок и JSON-декодированием
+-- ВАЖНО: имитируем веб-клиент (Chrome + music.yandex.ru), чтобы не получать рекламу
+-- вместо аудиопотока на бесплатных аккаунтах. Мобильный X-Yandex-Music-Client убран.
 local function request_json(path, base, method, body, content_type)
   local token = setting("access_token")
   if token == "" then
@@ -191,7 +196,10 @@ local function request_json(path, base, method, body, content_type)
     timeout_ms = 9000,
     headers = {
       ["Authorization"] = "OAuth " .. token,
-      ["X-Yandex-Music-Client"] = "YandexMusicAndroid/24023621",
+      ["X-Yandex-Music-Client"] = "Web",
+      ["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+      ["Origin"] = "https://music.yandex.ru",
+      ["Referer"] = "https://music.yandex.ru/",
       ["Accept"] = "application/json",
       ["Accept-Language"] = "ru-RU,ru;q=0.9"
     }
@@ -797,8 +805,6 @@ local function liked_items()
 end
 
 -- Проверяем актуальную медиатеку только для кандидата на пропуск.
--- Не используем liked_cache: он содержит лишь часть лайков и может устареть.
--- Ответ API временный; постоянный список ID не создаём.
 local function ai_track_has_like(track_id)
   local uid = account_uid()
   if not uid then return nil end
@@ -816,7 +822,6 @@ local function ai_track_has_like(track_id)
 end
 
 -- Лайк имеет приоритет над любым способом обнаружения ИИ.
--- При ошибке проверки лайка не пропускаем трек (защита любимой музыки).
 local function should_skip_ai(track, entry)
   if not wave_mode or not skip_ai_in_wave or not is_ai_track(track) then return false end
   local liked = ai_track_has_like(entry.ID)
@@ -902,14 +907,27 @@ local function playlist_track_by_id(track_id)
   return result, nil
 end
 
--- Формирует подписанный URL MP3-потока (логику не меняем)
+-- Формирует подписанный URL MP3-потока.
+-- ВАЖНО: запрос к download-info идёт как веб-клиент (from=web-main + external-domain +
+-- overloading=false), чтобы Яндекс не подменял трек рекламным фрагментом.
+local capture_stream_diagnostic
+local last_download_info = "Нет данных."
+local last_mp3_info = "Нет данных."
 local function resolve_stream_url(track_id)
-  local data, err = get_json("/tracks/" .. jarvis.urlencode(tostring(track_id)) .. "/download-info", ACCOUNT_BASE)
+  local query = "?from=web-main&external-domain=music.yandex.ru&overloading=false"
+  local data, err = get_json(
+    "/tracks/" .. jarvis.urlencode(tostring(track_id)) .. "/download-info" .. query,
+    ACCOUNT_BASE
+  )
+  last_download_info = "Нет данных."
+  last_mp3_info = "Нет данных."
   if err then return nil, err end
+  if capture_stream_diagnostic then pcall(capture_stream_diagnostic, data) end
   local result = type(data.result) == "table" and data.result or data
   if type(result) ~= "table" then return nil, "Яндекс не вернул варианты аудиопотока." end
 
   local best, best_bitrate = nil, -1
+  stream_diag = "ID=" .. tostring(track_id) .. " | вариантов: " .. tostring(#result)
   for i = 1, #result do
     local item = result[i]
     if type(item) == "table" and item.codec == "mp3" and type(item.downloadInfoUrl) == "string" and
@@ -926,11 +944,17 @@ local function resolve_stream_url(track_id)
 
   local separator = best.downloadInfoUrl:find("?", 1, true) and "&" or "?"
   local ok_request, response = pcall(jarvis.fetch, best.downloadInfoUrl .. separator .. "format=json", { timeout_ms = 7000 })
-  if not ok_request then return nil, "Не удалось получить параметры аудиопотока Яндекса." end
+  if not ok_request then
+    last_mp3_info = "Ошибка запроса параметров MP3."
+    return nil, "Не удалось получить параметры аудиопотока Яндекса."
+  end
+  last_mp3_info = "HTTP " .. tostring(response.status)
   if not response.ok then return nil, "Яндекс вернул HTTP " .. tostring(response.status) .. " при запросе аудиопотока." end
 
   local host, path, timestamp, secret
   local body = tostring(response.body or "")
+  local format = body:match("^%s*{") and "JSON" or (body:match("^%s*<") and "XML" or "неизвестный")
+  last_mp3_info = last_mp3_info .. " | формат: " .. format .. " | размер ответа: " .. #body .. " байт"
   if body:sub(1, 1) == "{" then
     local ok_json, info = pcall(jarvis.json.decode, body)
     if ok_json and type(info) == "table" then
@@ -954,8 +978,69 @@ local function resolve_stream_url(track_id)
     return nil, "Яндекс вернул некорректные параметры аудиопотока."
   end
 
+  -- Замена service-10-track → web-main (как в PR #676): помогает избежать рекламной подмены.
+  path = path:gsub("service%-10%-track", "web-main")
+
+  local safe_host = host:match("^[%w%.%-]+$") and host:sub(1, 120) or "[скрыт]"
+  last_mp3_info = last_mp3_info .. " | host: " .. safe_host ..
+    " | path: " .. #path .. " байт" ..
+    " | ts: " .. (timestamp:match("^%d+$") and "число" or "строка") ..
+    " | s: присутствует (" .. #secret .. " байт)" ..
+    " | маршрут: /get-mp3/[скрыто]"
+  local headers = response.headers
+  if type(headers) == "table" then
+    for k, v in pairs(headers) do
+      local name = tostring(k):lower()
+      if name == "content-type" and type(v) == "string" then
+        local mime = v:match("^[%w%.%+%-]+/[%w%.%+%-]+")
+        if mime then last_mp3_info = last_mp3_info .. " | Content-Type: " .. mime end
+      elseif name == "content-length" and tostring(v):match("^%d+$") then
+        last_mp3_info = last_mp3_info .. " | Content-Length: " .. tostring(v)
+      end
+    end
+  else
+    last_mp3_info = last_mp3_info .. " | заголовки SDK недоступны"
+  end
+  stream_diag = stream_diag .. " | MP3 " .. tostring(best_bitrate) .. " кбит/с | сервер: " .. host
   local signature = jarvis.md5(DOWNLOAD_SALT .. path .. secret)
   return "https://" .. host .. "/get-mp3/" .. signature .. "/" .. timestamp .. "/" .. path, nil
+end
+
+-- Диагностика по запросу: сохраняем структуру JSON, но не секреты.
+local function diag_host(url)
+  local host = type(url) == "string" and url:match("^https?://([%w%.%-]+)")
+  return host or "недоступно"
+end
+local function diag_redact(value, key, depth)
+  if depth > 12 then return "[ограничение глубины]" end
+  local k = tostring(key or ""):lower()
+  if k:find("token", 1, true) or k:find("secret", 1, true) or k:find("cookie", 1, true)
+    or k:find("auth", 1, true) or k:find("signature", 1, true) or k == "s" or k == "path"
+    or k:find("uid", 1, true) or k:find("session", 1, true) or k:find("key", 1, true)
+    or k:find("id", 1, true) and k ~= "bitrateinkbps" then return "[скрыто]" end
+  if type(value) == "table" then
+    local out = {}
+    for child, v in pairs(value) do out[child] = diag_redact(v, child, depth + 1) end
+    return out
+  end
+  if type(value) == "string" then
+    if value:match("^https?://") then return diag_host(value) .. " [путь скрыт]" end
+    if k == "codec" or k == "quality" or k == "transport" then
+      if #value <= 32 and value:match("^[%w_%-]+$") then return value end
+    end
+    return "[строка скрыта]"
+  end
+  return value
+end
+
+-- Сохраняем только короткий обезличенный снимок последнего ответа.
+capture_stream_diagnostic = function(data)
+  local encoded = jarvis.json.encode(diag_redact(data, nil, 0))
+  if type(encoded) == "string" and #encoded <= 900 then
+    last_download_info = encoded
+  else
+    last_download_info = "Ответ превышает лимит 900 байт."
+  end
 end
 
 -- Добавляет трек в стек истории (избегая подряд идущих дублей)
@@ -974,8 +1059,9 @@ local function play_track(track, start_sec, opts)
   opts = type(opts) == "table" and opts or {}
   local track_id = tostring(track.id or ""):match("^([^:]+)")
   if not track_id or track_id == "" then return nil, "У трека отсутствует ID." end
+  stream_diag = "ID=" .. track_id .. " | запрос потока"
   local url, err = resolve_stream_url(track_id)
-  if not url then return nil, err end
+  if not url then stream_diag = stream_diag .. " | ошибка получения потока"; return nil, err end
   local ok_play, result = pcall(jarvis.audio.play, url, {
     start_sec = tonumber(start_sec) or 0,
     duration = tonumber(track.durationMs) and tonumber(track.durationMs) / 1000 or nil
@@ -1071,11 +1157,13 @@ local function play_wave_non_ai(queue, start_index, opts)
   local idx = tonumber(start_index) or 1
   local skipped = 0
   local batch_retries = 0
+  local allow_seen = false  -- true, если текущий батч пришёл из fallback (все треки уже видели)
 
   while skipped < MAX_AI_SKIPS do
     if not q[idx] then
       local last_id = (current_track and current_track.ID) or (q[#q] and q[#q].ID) or wave_seen_order[#wave_seen_order]
-      local new_items, err, batch_id = fetch_wave_batch(last_id, { allow_seen_fallback = (batch_retries >= 2) })
+      local use_fallback = batch_retries >= 2
+      local new_items, err, batch_id = fetch_wave_batch(last_id, { allow_seen_fallback = use_fallback })
       if not new_items then return nil, err end
       wave_batch_id = batch_id
       played_set = {}
@@ -1087,11 +1175,13 @@ local function play_wave_non_ai(queue, start_index, opts)
       else
         q = new_items
         idx = 1
+        allow_seen = use_fallback
       end
     else
       local entry = q[idx]
       local entry_id = tostring(entry.ID or "")
-      if wave_mode and (wave_seen_ids[entry_id] or wave_session_seen[entry_id]) then
+      -- При fallback не скипаем по seen: иначе цикл уйдёт в лимит попыток.
+      if wave_mode and not allow_seen and (wave_seen_ids[entry_id] or wave_session_seen[entry_id]) then
         send_wave_feedback("skip", entry_id, 0)
         idx = idx + 1
         skipped = skipped + 1
@@ -1110,6 +1200,15 @@ local function play_wave_non_ai(queue, start_index, opts)
           playback_queue = q
           playback_index = idx
           played_set[idx] = true
+          -- Подтягиваем следующий батч заранее, чтобы UI «Дальше» не пустел.
+          if idx >= #q then
+            local last_track_id = source_track.id and tostring(source_track.id):match("^([^:]+)") or nil
+            local pre, _, pre_batch = fetch_wave_batch(last_track_id, { allow_seen_fallback = false })
+            if pre and #pre > 0 then
+              for _, it in ipairs(pre) do q[#q + 1] = it end
+              wave_batch_id = pre_batch or wave_batch_id
+            end
+          end
           return msg, nil
         end
       end
@@ -1131,7 +1230,7 @@ local function restart_current_track()
   return "Включаю «" .. tostring(current_track.Title or "трек") .. "» сначала.", nil
 end
 
--- Переключает на предыдущий трек из истории или очереди (не перезапускает текущий)
+-- Переключает на предыдущий трек из истории или очереди
 local function play_previous_track()
   local prev_item = nil
   local prev_idx = nil
@@ -1225,6 +1324,12 @@ local function advance_wave_or_queue(is_skip)
   end
 
   if wave_mode then
+    -- Если сессия насобирала слишком много seen — сбрасываем, чтобы fallback не упирался в лимит.
+    local seen_count = 0
+    for _ in pairs(wave_session_seen) do seen_count = seen_count + 1 end
+    if seen_count > 30 then
+      wave_session_seen = {}
+    end
     return play_wave_non_ai(playback_queue, playback_index + 1, nil)
   end
 
@@ -1289,7 +1394,11 @@ local function ensure_watch_timer()
     local gen_match = (active_generation == nil) or (audio.generation == active_generation)
     if gen_match and audio.ended == true then
       advancing_queue = true
-      pcall(advance_wave_or_queue, false)
+      local ok_next, message, err = pcall(advance_wave_or_queue, false)
+      if not ok_next or not message then
+        is_paused = true
+        stream_diag = stream_diag .. " | автопереход остановлен"
+      end
       advancing_queue = false
     end
   end)
@@ -1307,6 +1416,12 @@ local function music_state()
   end
   local has_active_track = current_track ~= nil and tostring(current_track.ID or "") ~= ""
   local is_playing = (audio.playing == true or (has_active_track and audio.playing == nil and audio.ended ~= true)) and not is_paused
+
+  -- Для «Моей волны» очередь бесконечна: показываем -1 (панель трактует как ∞),
+  -- а next оставляем пустым — ядро не должно рисовать «Очередь пуста».
+  local wave_queue = wave_mode and -1 or math.max(0, #playback_queue - playback_index)
+  local wave_next = wave_mode and empty_array() or (#next_items > 0 and next_items or empty_array())
+
   return {
     source = "yandex-music-snr93",
     source_name = "Яндекс Музыка SNR93",
@@ -1322,9 +1437,10 @@ local function music_state()
     link = tostring(track.Url or ""),
     pos = is_paused and paused_position or (tonumber(audio.pos) or 0),
     dur = tonumber(audio.dur) or tonumber(track.Duration) or 0,
-    next = #next_items > 0 and next_items or empty_array(),
-    queue = wave_mode and math.max(1, #playback_queue - playback_index) or math.max(0, #playback_queue - playback_index),
-    ["repeat"] = wave_mode,
+    next = wave_next,
+    queue = wave_queue,
+    wave = wave_mode,
+    ["repeat"] = false,
     shuffle = shuffle_enabled,
     skip_ai_in_wave = skip_ai_in_wave,
     ai_debug = ai_debug,
@@ -1358,7 +1474,7 @@ local function extract_token(value)
 end
 
 return {
-  -- Инициализация плагина: загрузка фильтров, таймер автоперехода и статус аккаунта
+  -- Инициализация плагина
   init = function()
     load_wave_filters()
     math.randomseed((jarvis.now and jarvis.now()) or 1)
@@ -1382,7 +1498,6 @@ return {
       return playlist_text()
     end
 
-    -- Явный запрос трека по названию (включая «включи трек моя волна»)
     local track_query = q:match("^включи трек%s+(.+)$")
     if track_query and track_query ~= "" then
       local data, err = get_json("/search?type=track&text=" .. jarvis.urlencode(track_query) .. "&page=0", ACCOUNT_BASE)
@@ -1396,13 +1511,11 @@ return {
       return msg or play_err
     end
 
-    -- Запуск бесконечного потока «Моя волна»
     if q == "включи мою волну" or q == "моя волна" or q == "включи волну" then
       local msg, err = start_my_wave()
       return msg or err
     end
 
-    -- Управление режимом «Меньше ИИ»
     if q == "меньше ии" or q == "пропускай ии в волне" or q == "не включай ии в волне" or q == "включи анти ии" then
       return set_skip_ai_in_wave(true)
     end
@@ -1487,6 +1600,26 @@ return {
     end
     if req.action == "show-ai-debug" then
       return { message = #ai_debug_log > 0 and table.concat(ai_debug_log, "\n") or "Журнал ИИ пуст." }
+    end
+    if req.action == "show-mp3-debug" then
+      return { message = last_mp3_info }
+    end
+    if req.action == "show-mp3-debug" or req.action == "show-stream-debug" or req.action == "show-playlists" then
+      if not dev then
+        return { message = "Действие недоступно." }
+      end
+      if req.action == "show-playlists" then
+        return { message = playlist_text() }
+      end
+      if req.action == "show-mp3-debug" then
+        return { message = last_mp3_info }
+      end
+      local ok, a = pcall(jarvis.audio.state)
+      a = ok and type(a) == "table" and a or {}
+      return { message = stream_diag .. "\nDownload-info: " .. last_download_info .. "\nПозиция: " .. tostring(a.pos) ..
+        " | длительность: " .. tostring(a.dur) .. " | playing: " .. tostring(a.playing) ..
+        " | ended: " .. tostring(a.ended) .. " | generation: " .. tostring(a.generation) ..
+        " | ошибка: " .. (a.error and a.error ~= "" and "есть" or "нет") }
     end
     if req.action == "show-playlists" then
       return { message = playlist_text() }
@@ -1838,14 +1971,33 @@ return {
         return { error = "Нет активного трека для перемотки.", state = state }
       end
 
-      local raw_pos = args.pos or args.position or args.sec or args.time or args.value
-      local target_sec = tonumber(raw_pos)
-      if target_sec == nil and args.pos_ms ~= nil then
-        target_sec = (tonumber(args.pos_ms) or 0) / 1000
+      -- Ядро шлёт delta + abs:
+      --   abs == true  -> delta это абсолютная позиция в секундах
+      --   abs == false -> delta это относительная перемотка от текущей позиции
+      local target_sec = nil
+      local delta = tonumber(args.delta)
+      local is_abs = args.abs == true
+
+      if delta ~= nil then
+        if is_abs then
+          target_sec = delta
+        else
+          local ok_state, audio = pcall(jarvis.audio.state)
+          local cur = (ok_state and type(audio) == "table") and (tonumber(audio.pos) or 0) or 0
+          target_sec = cur + delta
+        end
       end
+
+      -- Страховка на случай, если когда-то придёт position (как в доке).
+      if target_sec == nil then
+        target_sec = tonumber(args.position) or tonumber(req.position)
+      end
+
       if target_sec == nil then
         return { error = "Не указана позиция для перемотки.", state = state }
       end
+
+      -- Миллисекунды большим числом (на всякий случай).
       if target_sec > 100000 then
         target_sec = target_sec / 1000
       end

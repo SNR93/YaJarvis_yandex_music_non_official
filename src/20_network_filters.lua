@@ -1,12 +1,12 @@
-local function request_json(path, base, method, body, content_type)
-  local token = request_access_token or playback_access_token or setting("access_token")
+local function request_json(path, base, method, body, content_type, timeout_ms, owner)
+  local token = owner or request_access_token or playback_access_token or setting("access_token")
   if token == "" then
     return nil, "Сначала подключите аккаунт Яндекса в настройках плагина."
   end
 
   local opts = {
     method = method or "GET",
-    timeout_ms = 9000,
+    timeout_ms = timeout_ms or 9000,
     headers = {
       ["Authorization"] = "OAuth " .. token,
       ["X-Yandex-Music-Client"] = "Web",
@@ -33,6 +33,7 @@ local function request_json(path, base, method, body, content_type)
     return nil, "Яндекс Музыка вернула HTTP " .. tostring(response.status) .. "."
   end
 
+  if response.status == 204 and method == "POST" then return {}, nil end
   local ok_json, data = pcall(jarvis.json.decode, response.body or "")
   if not ok_json or type(data) ~= "table" then
     return nil, "Яндекс Музыка вернула некорректный ответ."

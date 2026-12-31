@@ -9,7 +9,10 @@ $moduleNames = @(
     'src\50_library.lua',
     'src\60_track_actions.lua',
     'src\70_streams.lua',
+    'src\75_history.lua',
     'src\80_playback.lua',
+    'src\85_ynison.lua',
+    'src\87_controls.lua',
     'src\90_lifecycle_commands.lua',
     'src\91_panel_tools.lua',
     'src\92_music_provider.lua'

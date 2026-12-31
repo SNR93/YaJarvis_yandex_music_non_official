@@ -245,6 +245,39 @@
   -- Инструменты (tools), доступные ИИ-ассистенту
   tools = {
     {
+      name="ymsnr93_wave_source",
+      description="Запусти персональную волну по треку (track), артисту (artist) или жанру (genre). Для текущего трека или его исполнителя оставь query пустым.",
+      parameters={type="object",properties={source={type="string",enum={"track","artist","genre"}},query={type="string"}},required={"source"}},
+      handler=function(args,ctx)
+        local act=args and args.source
+        if act~="track" and act~="artist" and act~="genre" then return "Уточни источник волны." end
+        local msg,err=controls.run(act,args.query,ctx and ctx.speaker)
+        return msg or err
+      end
+    },
+    {
+      name="ymsnr93_handoff",
+      description="Яндекс Музыка. players перечисляет плееры, send переносит текущую музыку на названное устройство, take продолжает на этой колонке музыку с другого устройства. Перенос только по явной просьбе.",
+      parameters={type="object",properties={action={type="string",enum={"players","send","take"}},device={type="string"}},required={"action"}},
+      handler=function(args,ctx)
+        local act=args and args.action
+        if act~="players" and act~="send" and act~="take" then return "Уточни команду переноса." end
+        local msg,err=controls.run(act,args.device,ctx and ctx.speaker)
+        return msg or err
+      end
+    },
+    {
+      name="ymsnr93_queue_control",
+      description="Яндекс Музыка. next добавляет названный трек следующим без прерывания музыки, one повторяет трек, all повторяет очередь, none отключает повтор.",
+      parameters={type="object",properties={action={type="string",enum={"next","one","all","none"}},query={type="string"}},required={"action"}},
+      handler=function(args,ctx)
+        local act=args and args.action
+        if act~="next" and act~="one" and act~="all" and act~="none" then return "Уточни команду очереди." end
+        local msg,err=controls.run(act,args.query,ctx and ctx.speaker)
+        return msg or err
+      end
+    },
+    {
       name = "ymsnr93_now_playing",
       description = "Возвращает информацию о текущем играющем треке, статусе воспроизведения и режиме очереди.",
       parameters = { type = "object", properties = {} },
@@ -307,7 +340,7 @@
           type(args) == "table" and args.track_index or nil)
         if not track then return err end
         wave_mode = false
-        local message, play_error = play_track(track, 0, nil)
+        local message, play_error = play_queue_index({build_track_item(track)}, 1, false, nil)
         return message or play_error
       end
     },
@@ -322,7 +355,7 @@
         required = { "enabled" }
       },
       handler = function(args)
-        shuffle_enabled = (type(args) == "table" and args.enabled == true)
+        order.set(type(args) == "table" and args.enabled == true)
         played_set = {}
         return shuffle_enabled and "Перемешивание включено." or "Перемешивание выключено."
       end

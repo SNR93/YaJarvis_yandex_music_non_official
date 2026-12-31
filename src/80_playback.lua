@@ -6,6 +6,7 @@ local function play_track(track, start_sec, opts)
   local url, err, source = resolve_stream_url(track_id, false)
   if not url then stream_diag = stream_diag .. " | ошибка получения потока"; return nil, err end
 
+  history.before()
   local ok_play, result = pcall(jarvis.audio.play, url, {
     start_sec = tonumber(start_sec) or 0,
     duration = tonumber(track.durationMs) and tonumber(track.durationMs) / 1000 or nil
@@ -36,6 +37,7 @@ local function play_track(track, start_sec, opts)
     end
   end
 
+  if not wave_mode and rotor.owner then rotor.reset() end
   active_generation = result.generation
   playback_access_token = request_access_token or setting("access_token")
   for _, account in ipairs(account_sessions) do
@@ -55,6 +57,7 @@ local function play_track(track, start_sec, opts)
     Thumb = "",
     Url = "https://music.yandex.ru/track/" .. track_id
   }
+  if opts.rotor_id then new_track.RotorID = opts.rotor_id end
   if opts.wave_batch_id then
     new_track.WaveBatchId = opts.wave_batch_id
   elseif wave_mode and current_track and current_track.ID == new_track.ID then
@@ -65,6 +68,8 @@ local function play_track(track, start_sec, opts)
     push_history(current_track)
   end
 
+  new_track.ArtistId = type(track.artists) == "table" and type(track.artists[1]) == "table" and track.artists[1].id or nil
+  history.begin(new_track, source, tonumber(start_sec) or 0, opts.resume, opts.reason, opts.repeated)
   current_track = new_track
   paused_position = tonumber(start_sec) or 0
   is_paused = false
@@ -80,40 +85,15 @@ local function play_track(track, start_sec, opts)
   return "Включаю " .. title .. (#artists > 0 and (" — " .. table.concat(artists, ", ")) or "") .. src_note .. ".", nil
 end
 
--- Выбирает индекс следующего трека (по порядку или случайно из несыгранных при shuffle)
-local function pick_next_index()
-  if #playback_queue == 0 then return nil end
-  if not shuffle_enabled then
-    local next_idx = playback_index + 1
-    return playback_queue[next_idx] and next_idx or nil
-  end
-  local candidates = {}
-  for i = 1, #playback_queue do
-    if i ~= playback_index and not played_set[i] then
-      candidates[#candidates + 1] = i
-    end
-  end
-  if #candidates == 0 then
-    played_set = {}
-    for i = 1, #playback_queue do
-      if i ~= playback_index then candidates[#candidates + 1] = i end
-    end
-  end
-  if #candidates == 0 then return nil end
-  return candidates[math.random(1, #candidates)]
-end
+local function pick_next_index() return order.step(1) end
 
 -- Атомарно запускает трек из очереди и обновляет playback_queue/playback_index только после успеха
 local function play_queue_index(queue, index, shuffle_flag, opts)
   if type(queue) ~= "table" or #queue == 0 then
     return nil, "Очередь пуста."
   end
-  if shuffle_flag ~= nil then
-    shuffle_enabled = shuffle_flag == true
-    played_set = {}
-  end
   local idx = tonumber(index) or 1
-  if shuffle_enabled and shuffle_flag == true then
+  if shuffle_flag == true then
     idx = math.random(1, #queue)
   end
   local entry = queue[idx]
@@ -123,8 +103,13 @@ local function play_queue_index(queue, index, shuffle_flag, opts)
   local msg, play_err = play_track(source_track, 0, opts)
   if play_err then return nil, play_err end
 
+  local changed = queue ~= playback_queue
   playback_queue = queue
   playback_index = idx
+  if changed or shuffle_flag ~= nil then
+    order.set(shuffle_flag == true)
+    playback_history = {}
+  end
   played_set[idx] = true
   return msg, nil
 end
@@ -177,7 +162,6 @@ local function play_wave_non_ai(queue, start_index, opts)
   local q = queue or playback_queue
   local idx = tonumber(start_index) or 1
   local skipped = 0
-  local batch_retries = 0
 
   while skipped < MAX_AI_SKIPS do
     if not q[idx] then
@@ -185,28 +169,15 @@ local function play_wave_non_ai(queue, start_index, opts)
       local last_id = (tail and (tail.RotorID or tail.ID))
         or (current_track and (current_track.RotorID or current_track.ID))
         or wave_seen_order[#wave_seen_order]
-      local new_items, err, batch_id = fetch_wave_batch(last_id, { allow_seen_fallback = false })
+      local new_items, err, batch_id = rotor.fetch(last_id)
       if not new_items then return nil, err end
       wave_batch_id = batch_id
       played_set = {}
-      if #new_items == 0 then
-        batch_retries = batch_retries + 1
-        if batch_retries >= 3 then
-          return nil, "Яндекс пока не предложил новых треков для «Моей волны» за пределами последних 24 часов."
-        end
-        q = {}
-        idx = 1
-        skipped = skipped + 1
-      else
-        q = new_items
-        idx = 1
-        batch_retries = 0
-      end
+      q, idx = new_items, 1
     else
       local entry = q[idx]
       local entry_id = tostring(entry.ID or "")
-      if wave_mode and (wave_seen_ids[entry_id] or wave_session_seen[entry_id]) then
-        send_wave_feedback("skip", entry.RotorID or entry_id, 0, entry.WaveBatchId)
+      if wave_mode and not entry.ManualNext and (wave_seen_ids[entry_id] or wave_session_seen[entry_id]) then
         idx = idx + 1
         skipped = skipped + 1
       else
@@ -215,7 +186,6 @@ local function play_wave_non_ai(queue, start_index, opts)
           idx = idx + 1
           skipped = skipped + 1
         elseif should_skip_ai(source_track, entry) then
-          send_wave_feedback("skip", entry.RotorID or entry.ID, 0, entry.WaveBatchId)
           idx = idx + 1
           skipped = skipped + 1
         else
@@ -224,6 +194,7 @@ local function play_wave_non_ai(queue, start_index, opts)
             for key, value in pairs(opts) do play_opts[key] = value end
           end
           play_opts.wave_batch_id = entry.WaveBatchId
+          play_opts.rotor_id = entry.RotorID
           local msg, play_err = play_track(source_track, 0, play_opts)
           if play_err then return nil, play_err end
           playback_queue = q
@@ -257,6 +228,11 @@ end
 
 -- Переключает на предыдущий трек из истории или очереди
 local function play_previous_track()
+  if not wave_mode and #playback_queue > 1 then
+    local prev = order.step(-1)
+    if prev then return play_queue_index(playback_queue, prev, nil, { skip_history=true, reason="back_skip" }) end
+    return nil, "Нет предыдущего трека."
+  end
   local prev_item = nil
   local prev_idx = nil
 
@@ -293,61 +269,57 @@ local function play_previous_track()
 end
 
 -- Запускает «Мою волну», исключая треки, сыгранные за последние 24 часа.
-local function start_my_wave(speaker_id)
+local function start_my_wave(speaker_id, seed)
   prune_wave_history(jarvis.now())
   speaker_id = speaker_id or active_speaker_id
+  local saved={wave_mode,wave_speaker_id,wave_batch_id,wave_last_track_id,wave_session_seen,rotor}
+  local function restore()
+    wave_mode,wave_speaker_id,wave_batch_id,wave_last_track_id,wave_session_seen,rotor=table.unpack(saved,1,6)
+  end
+  local draft={}
+  for k,v in pairs(rotor) do draft[k]=v end
+  rotor=draft
   wave_speaker_id = speaker_id ~= nil and tostring(speaker_id) ~= "" and tostring(speaker_id) or nil
   wave_mode = true
   wave_batch_id = nil
   wave_last_track_id = nil
   wave_session_seen = {}
-  send_wave_feedback("radioStarted", nil, 0)
-
-  local items, batch_id, last_err = nil, nil, nil
-  local seed_candidates = {
-    wave_seen_order[#wave_seen_order],
-    wave_seen_order[math.max(1, #wave_seen_order - 5)],
-    nil
-  }
-
-  for s = 1, #seed_candidates do
-    for attempt = 1, 2 do
-      local batch, err, bid = fetch_wave_batch(seed_candidates[s], { allow_seen_fallback = false })
-      if err then
-        last_err = err
-      elseif batch and #batch > 0 then
-        items = batch
-        batch_id = bid
-        break
-      end
-    end
-    if items and #items > 0 then break end
+  rotor.reset(request_access_token or setting("access_token"), seed)
+  local items, err, batch_id = rotor.fetch(not seed and wave_seen_order[#wave_seen_order] or nil, nil, true)
+  if not items then
+    restore()
+    return nil, err
   end
-
-  if not items or #items == 0 then
-    local fallback_batch, err, bid = fetch_wave_batch(wave_seen_order[#wave_seen_order], { allow_seen_fallback = false })
-    if not fallback_batch or #fallback_batch == 0 then
-      wave_mode = false
-      return nil, err or last_err or "Яндекс пока не предложил новых треков для «Моей волны» за пределами последних 24 часов."
-    end
-    items = fallback_batch
-    batch_id = bid
-  end
-
   wave_batch_id = batch_id
   local msg, play_err = play_wave_non_ai(items, 1, nil)
   if play_err then
-    wave_mode = false
+    restore()
     return nil, play_err
   end
+  order.set(false)
+  order.mode="NONE"
   return msg or "Включаю Мою волну.", nil
 end
 
 -- Дозагружает следующую порцию треков для «Моей волны» или двигает обычную очередь
 local function advance_wave_or_queue(is_skip)
+  history.before()
+  if not is_skip then
+    history.close("finish")
+    if order.mode=="ONE" and current_track then
+      local item,err = playlist_track_by_id(current_track.ID)
+      if not item then return nil,err end
+      if wave_mode then send_wave_feedback("trackFinished",current_track.RotorID or current_track.ID,current_track.Duration,current_track.WaveBatchId) end
+      wave_last_track_id=nil
+      return play_track(item,0,{skip_history=true,repeated=true})
+    end
+  end
   if current_track and wave_mode then
     local ok_state, audio = pcall(jarvis.audio.state)
     local pos = (ok_state and type(audio) == "table") and (tonumber(audio.pos) or 0) or 0
+    if not is_skip and pos <= 0 and ok_state and type(audio) == "table" and audio.ended and (audio.error or "") == "" then
+      pos = tonumber(current_track.Duration) or 0
+    end
     send_wave_feedback(is_skip and "skip" or "trackFinished", current_track.RotorID or current_track.ID, pos, current_track.WaveBatchId)
   end
 
@@ -357,12 +329,12 @@ local function advance_wave_or_queue(is_skip)
     if seen_count > 30 then
       wave_session_seen = {}
     end
-    return play_wave_non_ai(playback_queue, playback_index + 1, nil)
+    return play_wave_non_ai(playback_queue, playback_index + 1, {reason="skip"})
   end
 
   local next_idx = pick_next_index()
   if next_idx then
-    return play_queue_index(playback_queue, next_idx, nil, nil)
+    return play_queue_index(playback_queue, next_idx, nil, {reason="skip"})
   end
 
   return nil, "Очередь закончилась."
@@ -395,6 +367,8 @@ end
 
 -- Полный сброс состояния плеера при остановке или выходе из аккаунта
 local function reset_playback()
+  history.close()
+  order.mode,order.indices,order.queue,shuffle_enabled="NONE",nil,nil,false
   current_track = nil
   playback_queue, playback_index = {}, 0
   playback_history = {}
@@ -403,6 +377,7 @@ local function reset_playback()
   active_generation = nil
   played_set = {}
   wave_mode = false
+  rotor.reset()
   wave_speaker_id = nil
   wave_batch_id = nil
   wave_last_track_id = nil
@@ -419,56 +394,10 @@ local function audio_generation_matches(audio)
   return expected ~= nil and actual ~= nil and expected == actual
 end
 
-local WAVE_QUEUE_TARGET = 51
-local wave_fill_retry_cursor = nil
-local wave_fill_retry_after = 0
-
--- Догружает одну порцию за вызов, чтобы поддерживать 50 следующих треков.
-local function fill_wave_queue(queue)
-  if not wave_mode or type(queue) ~= "table" or #queue >= WAVE_QUEUE_TARGET then return end
-  local tail = queue[#queue]
-  local cursor = tail and (tail.RotorID or tail.ID) or nil
-  if not cursor or tostring(cursor) == "" then return end
-  cursor = tostring(cursor)
-  local now = jarvis.now()
-  if wave_fill_retry_cursor == cursor and now < wave_fill_retry_after then return end
-
-  local batch, err = fetch_wave_batch(cursor, { allow_seen_fallback = false })
-  if err or not batch or #batch == 0 then
-    wave_fill_retry_cursor = cursor
-    wave_fill_retry_after = now + 10000
-    if err then dev_log("Wave queue fill failed: " .. tostring(err)) end
-    return
-  end
-
-  local seen = {}
-  for _, item in ipairs(queue) do
-    local id = tostring(item and item.ID or "")
-    if id ~= "" then seen[id] = true end
-  end
-  for _, item in ipairs(batch) do
-    local id = tostring(item and item.ID or "")
-    if id ~= "" and not seen[id] and #queue < WAVE_QUEUE_TARGET then
-      seen[id] = true
-      queue[#queue + 1] = item
-    end
-  end
-  if #queue < WAVE_QUEUE_TARGET then
-    local last = queue[#queue]
-    local next_cursor = last and tostring(last.RotorID or last.ID or "") or ""
-    if next_cursor == cursor then
-      wave_fill_retry_cursor = cursor
-      wave_fill_retry_after = now + 10000
-    else
-      wave_fill_retry_cursor = nil
-      wave_fill_retry_after = 0
-    end
-  end
-end
-
 local function ensure_watch_timer()
   if watch_timer_id ~= nil or not jarvis.timers or not jarvis.timers.every then return end
   local ok, id = pcall(jarvis.timers.every, 1500, function()
+    pcall(history.flush)
     if advancing_queue or is_paused or not current_track or #playback_queue == 0 then return end
     local ok_state, audio = pcall(jarvis.audio.state)
     if not ok_state or type(audio) ~= "table" then return end
@@ -476,12 +405,12 @@ local function ensure_watch_timer()
       reset_playback()
       return
     end
-    if wave_mode then fill_wave_queue(playback_queue) end
+    if wave_mode and not audio.ended then rotor.fill(playback_queue) end
     if audio.ended == true then
       advancing_queue = true
       local previous_token = request_access_token
       request_access_token = playback_access_token
-      local ok_next, message, err = pcall(advance_wave_or_queue, false)
+      local ok_next, message, err = pcall(advance_wave_or_queue, audio.error ~= nil and audio.error ~= "")
       request_access_token = previous_token
       if not ok_next or not message then
         is_paused = true
@@ -494,14 +423,20 @@ local function ensure_watch_timer()
 end
 
 -- Собирает снимок состояния плеера для ядра и панели YaJarvis
+local ynison
 local function music_state()
   local ok_audio, audio = pcall(jarvis.audio.state)
   audio = (ok_audio and type(audio) == "table") and audio or {}
   local owns_audio = is_paused or (current_track ~= nil and audio_generation_matches(audio))
   local track = owns_audio and current_track or { ID = "", Title = "", Author = "", Duration = 0 }
   local next_items = {}
-  for i = owns_audio and (playback_index + 1) or 1, owns_audio and math.min(#playback_queue, playback_index + 50) or 0 do
-    next_items[#next_items + 1] = playback_queue[i]
+  if owns_audio then
+    local seq=order.seq()
+    local at=playback_index
+    if seq then for i,n in ipairs(seq) do if n==playback_index then at=i; break end end end
+    for i=at+1,math.min(#playback_queue,at+50) do
+      next_items[#next_items+1]=playback_queue[seq and seq[i] or i]
+    end
   end
   local has_active_track = owns_audio and current_track ~= nil and tostring(current_track.ID or "") ~= ""
   local is_playing = owns_audio and (audio.playing == true or (has_active_track and audio.playing == nil and audio.ended ~= true)) and not is_paused
@@ -513,6 +448,8 @@ local function music_state()
   return {
     source = "yandex-music-snr93",
     source_name = "Яндекс Музыка SNR93",
+    ynison = ynison.stats(),
+    play_history = history.stats, repeat_mode = order.mode, wave_seed = wave_mode and rotor.seed or nil,
     active = has_active_track,
     playing = is_playing,
     paused = is_paused,
@@ -528,7 +465,8 @@ local function music_state()
     next = wave_next,
     queue = wave_queue,
     wave = wave_mode,
-    ["repeat"] = false,
+    rotor = wave_mode and rotor.stats or nil,
+    ["repeat"] = order.mode~="NONE",
     shuffle = shuffle_enabled,
     skip_ai_in_wave = filter_ai_for_wave,
     ai_debug = ai_debug,

@@ -61,8 +61,25 @@
       return { state = state, value = state }
     end
 
+    if op == "repeat" then
+      local mode=args.mode
+      if mode==nil then
+        local on=args.on
+        if on==nil then on=args.enabled end
+        if on==nil then on=order.mode=="NONE" end
+        mode=on==true and "ONE" or "NONE"
+      end
+      if mode~="ONE" and mode~="ALL" and mode~="NONE" then return {error="Неверный режим повтора.",state=state} end
+      if mode=="ALL" and wave_mode then return {error="У волны нет конца очереди.",state=state} end
+      order.mode=mode
+      return {state=music_state(),value=mode~="NONE"}
+    end
+
     if op == "shuffle" then
-      shuffle_enabled = args.enabled == nil and (not shuffle_enabled) or (args.enabled == true)
+      local on=args.enabled
+      if on==nil then on=args.on end
+      if on==nil then on=not shuffle_enabled end
+      order.set(on)
       played_set = {}
       return { state = music_state(), value = shuffle_enabled }
     end
@@ -114,7 +131,7 @@
       elseif library_kind == "wave" then
         local account, account_error = select_account_uid(library_uid)
         if not account then return { error = account_error, state = state } end
-        local items, err = fetch_wave_batch(nil, { allow_seen_fallback = false })
+        local items, err = rotor.preview()
         if not items then return { error = err, state = state } end
         return { value = { items = items, tracks = items, title = "Моя волна" }, state = state }
       end
@@ -124,7 +141,7 @@
         return { value = { items = items, tracks = items, title = "Мне нравится" }, state = state }
       end
       if id_str == WAVE_STATION or id_str == "my_wave" then
-        local items, err = fetch_wave_batch(nil, { allow_seen_fallback = false })
+        local items, err = rotor.preview()
         if not items then return { error = err, state = state } end
         return { value = { items = items, tracks = items, title = "Моя волна" }, state = state }
       end
@@ -217,6 +234,11 @@
       local raw_query = trim(args.query)
       local q = strip_wake_prefix(norm_cmd(raw_query))
       local has_track_separator = raw_query:find("—", 1, true) ~= nil or raw_query:find(" - ", 1, true) ~= nil
+      local action,query=controls.parse(q)
+      if action then
+        local value,err=controls.run(action,query,args.speaker)
+        return {value=value,error=err,state=music_state()}
+      end
       local album_query = q:match("^включи%s+альбом%s+(.+)$") or q:match("^альбом%s+(.+)$")
       local wave_owner = q:match("^включи%s+мою%s+волну%s+для%s+(.+)$")
         or q:match("^включи%s+волну%s+для%s+(.+)$")
@@ -350,15 +372,17 @@
     end
 
     if op == "stop" then
+      history.before()
       jarvis.audio.stop()
       reset_playback()
       return { state = music_state(), value = true }
     end
 
     if op == "pause" then
-      if current_track then
+      if current_track and not is_paused then
         local audio = jarvis.audio.state()
         paused_position = tonumber(audio.pos) or 0
+        history.pause()
         is_paused = true
         pcm_released = false
         jarvis.audio.stop()
@@ -371,7 +395,7 @@
       if not current_track then return { state = state, error = "Нет трека для продолжения." } end
       local source_track, err = playlist_track_by_id(current_track.ID)
       if not source_track then return { state = state, error = err } end
-      local _, play_error = play_track(source_track, paused_position, { skip_history = true })
+      local _, play_error = play_track(source_track, paused_position, { skip_history = true, resume=true })
       if play_error then return { error = play_error, state = state } end
       return { state = music_state(), value = current_track }
     end
@@ -416,12 +440,16 @@
         target_sec = math.min(target_sec, math.max(0, dur - 1))
       end
 
+      if is_paused then
+        paused_position=target_sec
+        return {value=target_sec,state=music_state()}
+      end
       local source_track, err = playlist_track_by_id(current_track.ID)
       if not source_track then
         return { error = err, state = state }
       end
 
-      local _, play_err = play_track(source_track, target_sec, { skip_history = true })
+      local _, play_err = play_track(source_track, target_sec, { skip_history = true, resume=true })
       if play_err then
         return { error = play_err, state = state }
       end
@@ -498,6 +526,7 @@
       if play_error then return { error = play_error, state = state } end
       playback_queue = { item }
       playback_index = 1
+      order.set(false)
       played_set = { [1] = true }
       return { value = message, state = music_state() }
     end

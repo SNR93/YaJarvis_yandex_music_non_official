@@ -19,6 +19,7 @@
                         "commands",
                         "network",
                         "storage",
+                        "speaker.volume",
                         "timers"
                     ],
     "network_allow":  [
@@ -34,6 +35,54 @@
     "min_core":  "0.11.9",
     "live_page":  true,
     "settings":  [
+                     {
+                         "key":  "play_history",
+                         "type": "bool",
+                         "label": "Учитывать прослушивания в Яндекс Музыке",
+                         "hint": "Отправляет события для истории и рекомендаций текущего аккаунта. Перемотка и паузы не считаются прослушиванием.",
+                         "default": true
+                     },
+                     {
+                         "key":  "wave_mode",
+                         "label":  "Алгоритм «Моей волны»",
+                         "type":  "select",
+                         "options":  ["auto", "station", "session"],
+                         "option_labels":  {
+                             "auto": "Автоматический",
+                             "station": "Стандартный (Station)",
+                             "session": "Сессионный (Rotor Session)"
+                         },
+                         "default":  "auto",
+                         "hint":  "После сохранения запустите «Мою волну» заново."
+                     },
+                     {
+                         "key":  "ynison_enabled",
+                         "label":  "Управление из приложения Яндекс Музыки через Ynison",
+                         "type":  "bool",
+                         "default":  false
+                     },
+                     {
+                         "key":  "ynison_volume",
+                         "label":  "Синхронизировать громкость",
+                         "type":  "bool",
+                         "hint":  "Меняйте общую громкость колонки на самой станции или в приложении Яндекс Музыки. Работает с поддерживаемым ядром YaJarvis.",
+                         "default":  true,
+                         "visible_if":  "ynison_enabled"
+                     },
+                     {
+                         "key":  "ynison_name",
+                         "label":  "Имя устройства в Яндекс Музыке",
+                         "type":  "text",
+                         "default":  "YaJarvis",
+                         "visible_if":  "ynison_enabled"
+                     },
+                     {
+                         "key":  "ynison_status",
+                         "label":  "Состояние Ynison",
+                         "type":  "textarea",
+                         "default":  "Ожидание",
+                         "visible_if":  "ynison_enabled"
+                     },
                      {
                          "key":  "support_info",
                          "label":  "Поддержка разработчика",

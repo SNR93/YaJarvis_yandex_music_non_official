@@ -138,37 +138,54 @@
     if op == "search" then
       local query = trim(args.query)
       if query == "" then
-        return { value = { items = empty_array(), tracks = empty_array(), albums = empty_array() }, state = state }
+        return { value = { items = empty_array(), tracks = empty_array(), albums = empty_array(), playlists = empty_array() }, state = state }
       end
       local requested_kind = trim(args.kind)
-      local search_type = requested_kind == "album" and "album"
-        or (requested_kind == "track" and "track" or "all")
+      local search_type = (requested_kind == "track" or requested_kind == "album" or requested_kind == "playlist")
+        and requested_kind or "all"
       local data, err = get_json("/search?type=" .. jarvis.urlencode(search_type) .. "&text=" .. jarvis.urlencode(query) .. "&page=0", ACCOUNT_BASE)
       if err then return { error = err, state = state } end
       local result = type(data.result) == "table" and data.result or data
-      local tracks, albums = {}, {}
+      local tracks, albums, playlists = {}, {}, {}
 
-      local track_block = type(result.tracks) == "table" and result.tracks or {}
-      tracks = track_items_from_data(track_block.results)
-      local album_block = type(result.albums) == "table" and result.albums or {}
-      local album_entries = type(album_block.results) == "table" and album_block.results or {}
+      local track_entries, album_entries = {}, {}
+      if search_type == "track" or search_type == "all" then
+        local track_block = type(result.tracks) == "table" and result.tracks or {}
+        if type(track_block.results) == "table" then
+          for _, entry in ipairs(track_block.results) do track_entries[#track_entries + 1] = entry end
+        end
+      end
+      if search_type == "album" or search_type == "all" then
+        local album_block = type(result.albums) == "table" and result.albums or {}
+        if type(album_block.results) == "table" then
+          for _, entry in ipairs(album_block.results) do album_entries[#album_entries + 1] = entry end
+        end
+      end
 
       -- YamSync получает типизированный массив results, а старый формат API
-      -- группирует те же результаты по ключам tracks и albums.
-      if type(result.results) == "table" then
-        local typed_tracks = {}
+      -- группирует те же результаты по ключам tracks, albums и playlists.
+      if (search_type == "all" or search_type == "track" or search_type == "album" or search_type == "playlist")
+        and type(result.results) == "table" then
+        local typed_tracks, typed_playlists = {}, {}
         for i = 1, #result.results do
           local entry = result.results[i]
           if type(entry) == "table" then
-            if entry.type == "track" and type(entry.track) == "table" then
+            if (search_type == "track" or search_type == "all") and entry.type == "track" and type(entry.track) == "table" then
               typed_tracks[#typed_tracks + 1] = entry.track
-            elseif entry.type == "album" and type(entry.album) == "table" then
+            elseif (search_type == "album" or search_type == "all") and entry.type == "album" and type(entry.album) == "table" then
               album_entries[#album_entries + 1] = entry.album
+            elseif (search_type == "playlist" or search_type == "all") and entry.type == "playlist" then
+              typed_playlists[#typed_playlists + 1] = entry
             end
           end
         end
-        if #typed_tracks > 0 then tracks = track_items_from_data(typed_tracks) end
+        if #typed_tracks > 0 then track_entries = typed_tracks end
+        if #typed_playlists > 0 then
+          local typed_result = { results = typed_playlists }
+          playlists = playlist_items_from_search_result(typed_result, search_type == "all" and 6 or 20)
+        end
       end
+      tracks = track_items_from_data(track_entries)
 
       local seen_albums = {}
       for i = 1, #album_entries do
@@ -207,10 +224,37 @@
         end
       end
 
+      if search_type == "playlist" or search_type == "all" then
+        local playlist_block = type(result.playlists) == "table" and result.playlists or {}
+        local grouped_playlists = playlist_items_from_search_result({ playlists = playlist_block }, search_type == "all" and 6 or 20)
+        local seen_playlists = {}
+        for _, item in ipairs(playlists) do seen_playlists[item.ID] = true end
+        for _, item in ipairs(grouped_playlists) do
+          if not seen_playlists[item.ID] then
+            seen_playlists[item.ID] = true
+            playlists[#playlists + 1] = item
+          end
+        end
+      end
+
+      local function cap(items, maximum)
+        while #items > maximum do table.remove(items) end
+      end
+      if search_type == "all" then
+        cap(tracks, 8)
+        cap(albums, 6)
+        cap(playlists, 6)
+      else
+        cap(tracks, 20)
+        cap(albums, 20)
+        cap(playlists, 20)
+      end
+
       local items = {}
       for i = 1, #tracks do items[#items + 1] = tracks[i] end
       for i = 1, #albums do items[#items + 1] = albums[i] end
-      return { value = { items = items, tracks = tracks, albums = albums }, state = state }
+      for i = 1, #playlists do items[#items + 1] = playlists[i] end
+      return { value = { items = items, tracks = tracks, albums = albums, playlists = playlists }, state = state }
     end
 
     if op == "play" then
@@ -243,7 +287,7 @@
       elseif trim(args.kind) == "playlist" or (is_playlist_intent(q) and not has_track_separator) then
         local query = q:gsub("^включи%s+мне%s+", ""):gsub("^включи%s+", "")
           :gsub("^плейлист%s+", ""):gsub("^подборку%s+", "")
-        local msg, err, playlist = play_playlist_query(query)
+        local msg, err, playlist = play_playlist_query(query, args.shuffle, args.queue == true)
         if err then return { error = err, state = state } end
         if playlist and current_track then current_track.Playlist = playlist.title end
         return { value = current_track or msg, state = music_state() }
@@ -292,6 +336,20 @@
 
     if op == "play_playlist" then
       local id_str = tostring(args.id or "")
+      if id_str == "" then
+        local query = trim(args.query)
+        if query == "" then return { error = "Укажите название плейлиста или ID из результатов поиска.", state = state } end
+        local message, err, playlist, track = play_playlist_query(query, args.shuffle, args.queue == true)
+        if err then return { error = err, state = state } end
+        return {
+          value = {
+            track = track or current_track,
+            playlist = playlist and playlist.title or "",
+            queued = args.queue == true and track ~= current_track
+          },
+          state = music_state()
+        }
+      end
       local album_id = id_str:match("^album:(.+)$")
       if album_id then
         local items, err = album_track_items(album_id)

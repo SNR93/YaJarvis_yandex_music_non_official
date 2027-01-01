@@ -14,6 +14,12 @@ local FCK_CENSOR_TRACK_PATH = "tracks/"
 -- Константа для сериализации пустого JSON-массива через SDK
 local EMPTY_ARRAY_JSON = "[]"
 
+-- По умолчанию модель выбирает лучший плейлист из нескольких результатов.
+local function playlist_ai_selection_enabled()
+  local settings = type(jarvis.settings) == "table" and jarvis.settings or {}
+  return settings.playlist_ai_select ~= false
+end
+
 -- Лимиты для «Моей волны» и анти-ИИ фильтра
 local MAX_AI_SKIPS = 15
 local SLOPLESS_API = "https://slopless.art/api/track/"
@@ -1252,35 +1258,100 @@ local function album_track_items(album_id)
   return tracks, nil, trim(result.title)
 end
 
+-- Преобразует ответ каталога Яндекса в карточки плейлистов с запускаемым ID.
+local function playlist_items_from_search_result(result, limit)
+  result = type(result) == "table" and result or {}
+  local entries, seen_entries = {}, {}
+  local function add_entries(values)
+    if type(values) ~= "table" then return end
+    for _, entry in ipairs(values) do
+      if type(entry) == "table" then
+        local playlist = type(entry.playlist) == "table" and entry.playlist or entry
+        local owner = type(playlist.owner) == "table" and playlist.owner.uid or playlist.uid
+        local kind = playlist.kind
+        local key = tostring(owner or "") .. ":" .. tostring(kind or "")
+        if owner ~= nil and kind ~= nil and not seen_entries[key] then
+          seen_entries[key] = true
+          entries[#entries + 1] = playlist
+        end
+      end
+    end
+  end
+
+  local block = type(result.playlists) == "table" and result.playlists or {}
+  add_entries(block.results)
+  if type(result.results) == "table" then
+    local typed = {}
+    for _, entry in ipairs(result.results) do
+      if type(entry) == "table" and entry.type == "playlist" then
+        typed[#typed + 1] = entry
+      end
+    end
+    add_entries(typed)
+  end
+
+  local playlists, seen = {}, {}
+  local max_items = math.max(0, math.floor(tonumber(limit) or #entries))
+  for _, raw in ipairs(entries) do
+    local owner_obj = type(raw.owner) == "table" and raw.owner or {}
+    local owner = tostring(owner_obj.uid or raw.uid or "")
+    local kind = tostring(raw.kind or "")
+    local title = trim(raw.title or raw.Title)
+    local key = owner .. ":" .. kind
+    if owner:match("^%d+$") and kind:match("^%d+$") and title ~= "" and not seen[key] and #playlists < max_items then
+      seen[key] = true
+      local cover = type(raw.cover) == "table" and raw.cover or {}
+      local cover_items = type(cover.itemsUri) == "table" and cover.itemsUri or {}
+      local first_track = type(raw.tracks) == "table" and raw.tracks[1] or nil
+      first_track = type(first_track) == "table" and (type(first_track.track) == "table" and first_track.track or first_track) or {}
+      local cover_source = ""
+      for _, candidate in ipairs({ cover.uri or "", raw.coverUri or "", raw.ogImage or "", cover_items[1] or "",
+          cover.customCoverUri or "", type(raw.cover) == "string" and raw.cover or "", track_cover_uri(first_track) }) do
+        if trim(cover_candidate(candidate)) ~= "" then
+          cover_source = candidate
+          break
+        end
+      end
+      local art = track_cover_uri({ coverUri = cover_source })
+      local owner_name = trim(owner_obj.name)
+      if owner_name == "" then owner_name = trim(owner_obj.login or raw.ownerName or "") end
+      local track_count = tonumber(raw.trackCount or raw.track_count) or 0
+      playlists[#playlists + 1] = {
+        kind = "playlist",
+        ID = key,
+        owner = owner,
+        playlist_kind = kind,
+        Title = title,
+        Author = owner_name,
+        Count = tostring(track_count),
+        track_count = track_count,
+        Art = art,
+        Thumb = art,
+        Url = "https://music.yandex.ru/users/" .. owner .. "/playlists/" .. kind
+      }
+    end
+  end
+  return playlists
+end
+
 -- Ищет подходящие публичные/персональные плейлисты по теме или жанру.
 local function search_playlists(query)
   local data, err = get_json("/search?type=playlist&text=" .. jarvis.urlencode(trim(query)) .. "&page=0", ACCOUNT_BASE)
   if err then return nil, err end
   local result = type(data.result) == "table" and data.result or data
-  local entries = {}
-  local block = type(result.playlists) == "table" and result.playlists or {}
-  if type(block.results) == "table" then
-    for _, entry in ipairs(block.results) do entries[#entries + 1] = entry end
-  end
-  if type(result.results) == "table" then
-    for _, entry in ipairs(result.results) do
-      if type(entry) == "table" and entry.type == "playlist" and type(entry.playlist) == "table" then
-        entries[#entries + 1] = entry.playlist
-      end
-    end
-  end
-
-  local playlists, seen = {}, {}
-  for _, entry in ipairs(entries) do
-    local playlist = type(entry) == "table" and (type(entry.playlist) == "table" and entry.playlist or entry) or nil
-    local owner = playlist and type(playlist.owner) == "table" and playlist.owner.uid or (playlist and playlist.uid)
-    local kind = playlist and playlist.kind
-    local title = playlist and trim(playlist.title or playlist.Title) or ""
-    local key = tostring(owner or "") .. ":" .. tostring(kind or "")
-    if owner ~= nil and kind ~= nil and title ~= "" and not seen[key] then
-      seen[key] = true
-      playlists[#playlists + 1] = { owner = tostring(owner), kind = tostring(kind), title = title }
-    end
+  local cards = playlist_items_from_search_result(result)
+  local playlists = {}
+  for _, card in ipairs(cards) do
+    playlists[#playlists + 1] = {
+      owner = card.owner,
+      kind = card.playlist_kind,
+      title = card.Title,
+      owner_name = card.Author,
+      track_count = card.track_count,
+      art = card.Art,
+      id = card.ID,
+      url = card.Url
+    }
   end
   return playlists
 end
@@ -1894,24 +1965,44 @@ local function play_album_query(query)
   return message, nil, album
 end
 
-local function play_playlist_query(query)
+local function play_playlist_query(query, shuffle_flag, queue_only)
   local playlists, search_error = search_playlists(query)
   if not playlists then return nil, search_error end
   if #playlists == 0 then return nil, "Не нашёл подходящий плейлист по запросу «" .. trim(query) .. "»." end
-  local last_error
-  for i = 1, math.min(#playlists, 5) do
-    local playlist = playlists[i]
-    local items, err = playlist_items(playlist.owner, playlist.kind)
-    if items and #items > 0 then
-      wave_mode = false
-      liked_follow = nil
-      local message, play_error = play_queue_index(items, 1, false, nil)
-      if not message then return nil, play_error end
-      return message, nil, playlist
-    end
-    last_error = err or last_error
+  local selected
+  local query_norm = norm_cmd(query)
+  local exact = {}
+  for _, playlist in ipairs(playlists) do
+    if norm_cmd(playlist.title) == query_norm then exact[#exact + 1] = playlist end
   end
-  return nil, last_error or "В найденных плейлистах нет доступных треков."
+  if #exact == 1 then selected = exact[1] end
+
+  if not selected then
+    -- API Яндекса уже сортирует результаты по релевантности. Если модель не
+    -- вызвала отдельный инструмент поиска, запускаем первый результат, а не
+    -- превращаем внутреннюю выдачу в вопрос пользователю.
+    selected = playlists[1]
+  end
+
+  local items, err = playlist_items(selected.owner, selected.kind)
+  if not items then return nil, err end
+  if #items == 0 then
+    return nil, "В плейлисте «" .. selected.title .. "» нет доступных треков."
+  end
+  wave_mode = false
+  liked_follow = nil
+  if queue_only == true and current_track then
+    if shuffle_flag ~= nil then
+      shuffle_enabled = shuffle_flag == true
+      played_set = {}
+    end
+    for _, item in ipairs(items) do playback_queue[#playback_queue + 1] = item end
+    return "Добавил плейлист «" .. selected.title .. "» в очередь.", nil, selected, items[1], true
+  end
+  local message, play_error = play_queue_index(items, 1, shuffle_flag, nil)
+  if not message then return nil, play_error end
+  current_track.Playlist = selected.title
+  return message, nil, selected, current_track, false
 end
 
 local function play_wave_non_ai(queue, start_index, opts)
@@ -2821,6 +2912,42 @@ return {
   -- Инструменты (tools), доступные ИИ-ассистенту
   tools = {
     {
+      name = "ymsnr93_search_playlists",
+      description = "Внутренний поиск публичных плейлистов Яндекс Музыки. Вызывай при просьбе найти или включить тематический/названный плейлист. Если инструмент вернул несколько кандидатов, сравни их с исходной просьбой по названию, жанру, эпохе и автору, сам выбери самый подходящий, не показывай варианты и не спрашивай пользователя. Затем сразу вызови play_music с source yandex-music-snr93 и query «включи плейлист <точное название выбранного результата>». Если вернулся один кандидат, используй его. Если нет релевантных результатов, сообщи об этом без выдумывания вариантов.",
+      parameters = {
+        type = "object",
+        properties = {
+          query = { type = "string", description = "Короткая тема или название плейлиста из запроса пользователя" }
+        },
+        required = { "query" }
+      },
+      handler = function(args, ctx)
+        args = type(args) == "table" and args or {}
+        local _, account_error = select_account(type(ctx) == "table" and ctx.speaker or args.speaker, false)
+        if account_error then return account_error end
+        local query = trim(args.query)
+        if query == "" then return "Укажи тему или название плейлиста для поиска." end
+        local playlists, err = search_playlists(query)
+        if not playlists then return err or "Не удалось выполнить поиск плейлистов." end
+        if #playlists == 0 then return "В Яндекс Музыке не найдено подходящих плейлистов." end
+        local ai_select = playlist_ai_selection_enabled()
+        local rows = { ai_select
+          and "Кандидаты из поиска Яндекс Музыки, по убыванию релевантности. Сам выбери лучший вариант и не задавай вопрос пользователю:"
+          or "Настройка просит взять первый результат Яндекса. Используй только этот плейлист и не предлагай другие варианты:" }
+        local limit = math.min(#playlists, ai_select and 8 or 1)
+        for i = 1, limit do
+          local playlist = playlists[i]
+          local owner = trim(playlist.owner_name)
+          local count = tonumber(playlist.track_count) or 0
+          local details = owner ~= "" and (" — " .. owner) or ""
+          if count > 0 then details = details .. "; треков: " .. tostring(count) end
+          rows[#rows + 1] = tostring(i) .. ". «" .. playlist.title .. "»" .. details
+            .. " [ID " .. tostring(playlist.id) .. "]"
+        end
+        return table.concat(rows, "\n")
+      end
+    },
+    {
       name = "ymsnr93_now_playing",
       description = "Возвращает информацию о текущем играющем треке, статусе воспроизведения и режиме очереди.",
       parameters = { type = "object", properties = {} },
@@ -3098,37 +3225,54 @@ return {
     if op == "search" then
       local query = trim(args.query)
       if query == "" then
-        return { value = { items = empty_array(), tracks = empty_array(), albums = empty_array() }, state = state }
+        return { value = { items = empty_array(), tracks = empty_array(), albums = empty_array(), playlists = empty_array() }, state = state }
       end
       local requested_kind = trim(args.kind)
-      local search_type = requested_kind == "album" and "album"
-        or (requested_kind == "track" and "track" or "all")
+      local search_type = (requested_kind == "track" or requested_kind == "album" or requested_kind == "playlist")
+        and requested_kind or "all"
       local data, err = get_json("/search?type=" .. jarvis.urlencode(search_type) .. "&text=" .. jarvis.urlencode(query) .. "&page=0", ACCOUNT_BASE)
       if err then return { error = err, state = state } end
       local result = type(data.result) == "table" and data.result or data
-      local tracks, albums = {}, {}
+      local tracks, albums, playlists = {}, {}, {}
 
-      local track_block = type(result.tracks) == "table" and result.tracks or {}
-      tracks = track_items_from_data(track_block.results)
-      local album_block = type(result.albums) == "table" and result.albums or {}
-      local album_entries = type(album_block.results) == "table" and album_block.results or {}
+      local track_entries, album_entries = {}, {}
+      if search_type == "track" or search_type == "all" then
+        local track_block = type(result.tracks) == "table" and result.tracks or {}
+        if type(track_block.results) == "table" then
+          for _, entry in ipairs(track_block.results) do track_entries[#track_entries + 1] = entry end
+        end
+      end
+      if search_type == "album" or search_type == "all" then
+        local album_block = type(result.albums) == "table" and result.albums or {}
+        if type(album_block.results) == "table" then
+          for _, entry in ipairs(album_block.results) do album_entries[#album_entries + 1] = entry end
+        end
+      end
 
       -- YamSync получает типизированный массив results, а старый формат API
-      -- группирует те же результаты по ключам tracks и albums.
-      if type(result.results) == "table" then
-        local typed_tracks = {}
+      -- группирует те же результаты по ключам tracks, albums и playlists.
+      if (search_type == "all" or search_type == "track" or search_type == "album" or search_type == "playlist")
+        and type(result.results) == "table" then
+        local typed_tracks, typed_playlists = {}, {}
         for i = 1, #result.results do
           local entry = result.results[i]
           if type(entry) == "table" then
-            if entry.type == "track" and type(entry.track) == "table" then
+            if (search_type == "track" or search_type == "all") and entry.type == "track" and type(entry.track) == "table" then
               typed_tracks[#typed_tracks + 1] = entry.track
-            elseif entry.type == "album" and type(entry.album) == "table" then
+            elseif (search_type == "album" or search_type == "all") and entry.type == "album" and type(entry.album) == "table" then
               album_entries[#album_entries + 1] = entry.album
+            elseif (search_type == "playlist" or search_type == "all") and entry.type == "playlist" then
+              typed_playlists[#typed_playlists + 1] = entry
             end
           end
         end
-        if #typed_tracks > 0 then tracks = track_items_from_data(typed_tracks) end
+        if #typed_tracks > 0 then track_entries = typed_tracks end
+        if #typed_playlists > 0 then
+          local typed_result = { results = typed_playlists }
+          playlists = playlist_items_from_search_result(typed_result, search_type == "all" and 6 or 20)
+        end
       end
+      tracks = track_items_from_data(track_entries)
 
       local seen_albums = {}
       for i = 1, #album_entries do
@@ -3167,10 +3311,37 @@ return {
         end
       end
 
+      if search_type == "playlist" or search_type == "all" then
+        local playlist_block = type(result.playlists) == "table" and result.playlists or {}
+        local grouped_playlists = playlist_items_from_search_result({ playlists = playlist_block }, search_type == "all" and 6 or 20)
+        local seen_playlists = {}
+        for _, item in ipairs(playlists) do seen_playlists[item.ID] = true end
+        for _, item in ipairs(grouped_playlists) do
+          if not seen_playlists[item.ID] then
+            seen_playlists[item.ID] = true
+            playlists[#playlists + 1] = item
+          end
+        end
+      end
+
+      local function cap(items, maximum)
+        while #items > maximum do table.remove(items) end
+      end
+      if search_type == "all" then
+        cap(tracks, 8)
+        cap(albums, 6)
+        cap(playlists, 6)
+      else
+        cap(tracks, 20)
+        cap(albums, 20)
+        cap(playlists, 20)
+      end
+
       local items = {}
       for i = 1, #tracks do items[#items + 1] = tracks[i] end
       for i = 1, #albums do items[#items + 1] = albums[i] end
-      return { value = { items = items, tracks = tracks, albums = albums }, state = state }
+      for i = 1, #playlists do items[#items + 1] = playlists[i] end
+      return { value = { items = items, tracks = tracks, albums = albums, playlists = playlists }, state = state }
     end
 
     if op == "play" then
@@ -3203,7 +3374,7 @@ return {
       elseif trim(args.kind) == "playlist" or (is_playlist_intent(q) and not has_track_separator) then
         local query = q:gsub("^включи%s+мне%s+", ""):gsub("^включи%s+", "")
           :gsub("^плейлист%s+", ""):gsub("^подборку%s+", "")
-        local msg, err, playlist = play_playlist_query(query)
+        local msg, err, playlist = play_playlist_query(query, args.shuffle, args.queue == true)
         if err then return { error = err, state = state } end
         if playlist and current_track then current_track.Playlist = playlist.title end
         return { value = current_track or msg, state = music_state() }
@@ -3252,6 +3423,20 @@ return {
 
     if op == "play_playlist" then
       local id_str = tostring(args.id or "")
+      if id_str == "" then
+        local query = trim(args.query)
+        if query == "" then return { error = "Укажите название плейлиста или ID из результатов поиска.", state = state } end
+        local message, err, playlist, track = play_playlist_query(query, args.shuffle, args.queue == true)
+        if err then return { error = err, state = state } end
+        return {
+          value = {
+            track = track or current_track,
+            playlist = playlist and playlist.title or "",
+            queued = args.queue == true and track ~= current_track
+          },
+          state = music_state()
+        }
+      end
       local album_id = id_str:match("^album:(.+)$")
       if album_id then
         local items, err = album_track_items(album_id)

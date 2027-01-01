@@ -245,6 +245,42 @@
   -- Инструменты (tools), доступные ИИ-ассистенту
   tools = {
     {
+      name = "ymsnr93_search_playlists",
+      description = "Внутренний поиск публичных плейлистов Яндекс Музыки. Вызывай при просьбе найти или включить тематический/названный плейлист. Если инструмент вернул несколько кандидатов, сравни их с исходной просьбой по названию, жанру, эпохе и автору, сам выбери самый подходящий, не показывай варианты и не спрашивай пользователя. Затем сразу вызови play_music с source yandex-music-snr93 и query «включи плейлист <точное название выбранного результата>». Если вернулся один кандидат, используй его. Если нет релевантных результатов, сообщи об этом без выдумывания вариантов.",
+      parameters = {
+        type = "object",
+        properties = {
+          query = { type = "string", description = "Короткая тема или название плейлиста из запроса пользователя" }
+        },
+        required = { "query" }
+      },
+      handler = function(args, ctx)
+        args = type(args) == "table" and args or {}
+        local _, account_error = select_account(type(ctx) == "table" and ctx.speaker or args.speaker, false)
+        if account_error then return account_error end
+        local query = trim(args.query)
+        if query == "" then return "Укажи тему или название плейлиста для поиска." end
+        local playlists, err = search_playlists(query)
+        if not playlists then return err or "Не удалось выполнить поиск плейлистов." end
+        if #playlists == 0 then return "В Яндекс Музыке не найдено подходящих плейлистов." end
+        local ai_select = playlist_ai_selection_enabled()
+        local rows = { ai_select
+          and "Кандидаты из поиска Яндекс Музыки, по убыванию релевантности. Сам выбери лучший вариант и не задавай вопрос пользователю:"
+          or "Настройка просит взять первый результат Яндекса. Используй только этот плейлист и не предлагай другие варианты:" }
+        local limit = math.min(#playlists, ai_select and 8 or 1)
+        for i = 1, limit do
+          local playlist = playlists[i]
+          local owner = trim(playlist.owner_name)
+          local count = tonumber(playlist.track_count) or 0
+          local details = owner ~= "" and (" — " .. owner) or ""
+          if count > 0 then details = details .. "; треков: " .. tostring(count) end
+          rows[#rows + 1] = tostring(i) .. ". «" .. playlist.title .. "»" .. details
+            .. " [ID " .. tostring(playlist.id) .. "]"
+        end
+        return table.concat(rows, "\n")
+      end
+    },
+    {
       name = "ymsnr93_now_playing",
       description = "Возвращает информацию о текущем играющем треке, статусе воспроизведения и режиме очереди.",
       parameters = { type = "object", properties = {} },

@@ -191,35 +191,100 @@ local function album_track_items(album_id)
   return tracks, nil, trim(result.title)
 end
 
+-- Преобразует ответ каталога Яндекса в карточки плейлистов с запускаемым ID.
+local function playlist_items_from_search_result(result, limit)
+  result = type(result) == "table" and result or {}
+  local entries, seen_entries = {}, {}
+  local function add_entries(values)
+    if type(values) ~= "table" then return end
+    for _, entry in ipairs(values) do
+      if type(entry) == "table" then
+        local playlist = type(entry.playlist) == "table" and entry.playlist or entry
+        local owner = type(playlist.owner) == "table" and playlist.owner.uid or playlist.uid
+        local kind = playlist.kind
+        local key = tostring(owner or "") .. ":" .. tostring(kind or "")
+        if owner ~= nil and kind ~= nil and not seen_entries[key] then
+          seen_entries[key] = true
+          entries[#entries + 1] = playlist
+        end
+      end
+    end
+  end
+
+  local block = type(result.playlists) == "table" and result.playlists or {}
+  add_entries(block.results)
+  if type(result.results) == "table" then
+    local typed = {}
+    for _, entry in ipairs(result.results) do
+      if type(entry) == "table" and entry.type == "playlist" then
+        typed[#typed + 1] = entry
+      end
+    end
+    add_entries(typed)
+  end
+
+  local playlists, seen = {}, {}
+  local max_items = math.max(0, math.floor(tonumber(limit) or #entries))
+  for _, raw in ipairs(entries) do
+    local owner_obj = type(raw.owner) == "table" and raw.owner or {}
+    local owner = tostring(owner_obj.uid or raw.uid or "")
+    local kind = tostring(raw.kind or "")
+    local title = trim(raw.title or raw.Title)
+    local key = owner .. ":" .. kind
+    if owner:match("^%d+$") and kind:match("^%d+$") and title ~= "" and not seen[key] and #playlists < max_items then
+      seen[key] = true
+      local cover = type(raw.cover) == "table" and raw.cover or {}
+      local cover_items = type(cover.itemsUri) == "table" and cover.itemsUri or {}
+      local first_track = type(raw.tracks) == "table" and raw.tracks[1] or nil
+      first_track = type(first_track) == "table" and (type(first_track.track) == "table" and first_track.track or first_track) or {}
+      local cover_source = ""
+      for _, candidate in ipairs({ cover.uri or "", raw.coverUri or "", raw.ogImage or "", cover_items[1] or "",
+          cover.customCoverUri or "", type(raw.cover) == "string" and raw.cover or "", track_cover_uri(first_track) }) do
+        if trim(cover_candidate(candidate)) ~= "" then
+          cover_source = candidate
+          break
+        end
+      end
+      local art = track_cover_uri({ coverUri = cover_source })
+      local owner_name = trim(owner_obj.name)
+      if owner_name == "" then owner_name = trim(owner_obj.login or raw.ownerName or "") end
+      local track_count = tonumber(raw.trackCount or raw.track_count) or 0
+      playlists[#playlists + 1] = {
+        kind = "playlist",
+        ID = key,
+        owner = owner,
+        playlist_kind = kind,
+        Title = title,
+        Author = owner_name,
+        Count = tostring(track_count),
+        track_count = track_count,
+        Art = art,
+        Thumb = art,
+        Url = "https://music.yandex.ru/users/" .. owner .. "/playlists/" .. kind
+      }
+    end
+  end
+  return playlists
+end
+
 -- Ищет подходящие публичные/персональные плейлисты по теме или жанру.
 local function search_playlists(query)
   local data, err = get_json("/search?type=playlist&text=" .. jarvis.urlencode(trim(query)) .. "&page=0", ACCOUNT_BASE)
   if err then return nil, err end
   local result = type(data.result) == "table" and data.result or data
-  local entries = {}
-  local block = type(result.playlists) == "table" and result.playlists or {}
-  if type(block.results) == "table" then
-    for _, entry in ipairs(block.results) do entries[#entries + 1] = entry end
-  end
-  if type(result.results) == "table" then
-    for _, entry in ipairs(result.results) do
-      if type(entry) == "table" and entry.type == "playlist" and type(entry.playlist) == "table" then
-        entries[#entries + 1] = entry.playlist
-      end
-    end
-  end
-
-  local playlists, seen = {}, {}
-  for _, entry in ipairs(entries) do
-    local playlist = type(entry) == "table" and (type(entry.playlist) == "table" and entry.playlist or entry) or nil
-    local owner = playlist and type(playlist.owner) == "table" and playlist.owner.uid or (playlist and playlist.uid)
-    local kind = playlist and playlist.kind
-    local title = playlist and trim(playlist.title or playlist.Title) or ""
-    local key = tostring(owner or "") .. ":" .. tostring(kind or "")
-    if owner ~= nil and kind ~= nil and title ~= "" and not seen[key] then
-      seen[key] = true
-      playlists[#playlists + 1] = { owner = tostring(owner), kind = tostring(kind), title = title }
-    end
+  local cards = playlist_items_from_search_result(result)
+  local playlists = {}
+  for _, card in ipairs(cards) do
+    playlists[#playlists + 1] = {
+      owner = card.owner,
+      kind = card.playlist_kind,
+      title = card.Title,
+      owner_name = card.Author,
+      track_count = card.track_count,
+      art = card.Art,
+      id = card.ID,
+      url = card.Url
+    }
   end
   return playlists
 end

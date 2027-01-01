@@ -13,6 +13,12 @@ local FCK_CENSOR_TRACK_PATH = "tracks/"
 -- Константа для сериализации пустого JSON-массива через SDK
 local EMPTY_ARRAY_JSON = "[]"
 
+-- По умолчанию модель выбирает лучший плейлист из нескольких результатов.
+local function playlist_ai_selection_enabled()
+  local settings = type(jarvis.settings) == "table" and jarvis.settings or {}
+  return settings.playlist_ai_select ~= false
+end
+
 -- Лимиты для «Моей волны» и анти-ИИ фильтра
 local MAX_AI_SKIPS = 15
 local SLOPLESS_API = "https://slopless.art/api/track/"

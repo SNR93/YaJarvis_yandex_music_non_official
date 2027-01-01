@@ -152,24 +152,44 @@ local function play_album_query(query)
   return message, nil, album
 end
 
-local function play_playlist_query(query)
+local function play_playlist_query(query, shuffle_flag, queue_only)
   local playlists, search_error = search_playlists(query)
   if not playlists then return nil, search_error end
   if #playlists == 0 then return nil, "Не нашёл подходящий плейлист по запросу «" .. trim(query) .. "»." end
-  local last_error
-  for i = 1, math.min(#playlists, 5) do
-    local playlist = playlists[i]
-    local items, err = playlist_items(playlist.owner, playlist.kind)
-    if items and #items > 0 then
-      wave_mode = false
-      liked_follow = nil
-      local message, play_error = play_queue_index(items, 1, false, nil)
-      if not message then return nil, play_error end
-      return message, nil, playlist
-    end
-    last_error = err or last_error
+  local selected
+  local query_norm = norm_cmd(query)
+  local exact = {}
+  for _, playlist in ipairs(playlists) do
+    if norm_cmd(playlist.title) == query_norm then exact[#exact + 1] = playlist end
   end
-  return nil, last_error or "В найденных плейлистах нет доступных треков."
+  if #exact == 1 then selected = exact[1] end
+
+  if not selected then
+    -- API Яндекса уже сортирует результаты по релевантности. Если модель не
+    -- вызвала отдельный инструмент поиска, запускаем первый результат, а не
+    -- превращаем внутреннюю выдачу в вопрос пользователю.
+    selected = playlists[1]
+  end
+
+  local items, err = playlist_items(selected.owner, selected.kind)
+  if not items then return nil, err end
+  if #items == 0 then
+    return nil, "В плейлисте «" .. selected.title .. "» нет доступных треков."
+  end
+  wave_mode = false
+  liked_follow = nil
+  if queue_only == true and current_track then
+    if shuffle_flag ~= nil then
+      shuffle_enabled = shuffle_flag == true
+      played_set = {}
+    end
+    for _, item in ipairs(items) do playback_queue[#playback_queue + 1] = item end
+    return "Добавил плейлист «" .. selected.title .. "» в очередь.", nil, selected, items[1], true
+  end
+  local message, play_error = play_queue_index(items, 1, shuffle_flag, nil)
+  if not message then return nil, play_error end
+  current_track.Playlist = selected.title
+  return message, nil, selected, current_track, false
 end
 
 local function play_wave_non_ai(queue, start_index, opts)

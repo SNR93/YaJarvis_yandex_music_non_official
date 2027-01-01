@@ -1,0 +1,93 @@
+{
+    "id":  "yandex-music-snr93",
+    "name":  "Яндекс Музыка SNR93",
+    "version":  "1.4.16",
+    "description":  "Яндекс Музыка без подписки БЕСПЛАТНО. Поиск и воспроизведение музыки",
+    "author":  "SNR93",
+    "kind":  "lua",
+    "main":  "main.lua",
+    "api":  1,
+    "category":  "media",
+    "icon":  "music",
+    "provides":  [
+                     "tools",
+                     "commands",
+                     "music"
+                 ],
+    "permissions":  [
+                        "tools",
+                        "commands",
+                        "network",
+                        "storage",
+                        "timers"
+                    ],
+    "network_allow":  [
+                          "oauth.yandex.ru",
+                          "api.music.yandex.net",
+                          "api.music.yandex.ru",
+                          "*.yandex.net",
+                          "*.yandex.ru",
+                          "slopless.art",
+                          "raw.githubusercontent.com",
+                          "*.githubusercontent.com"
+                      ],
+    "min_core":  "0.11.9",
+    "live_page":  true,
+    "settings":  [
+                     {
+                         "key":  "playlist_ai_select",
+                         "label":  "Доверить выбор плейлиста ИИ",
+                         "hint":  "Включено: ИИ выбирает лучший вариант из выдачи Яндекса. Выключено: берётся первый найденный плейлист.",
+                         "type":  "bool",
+                         "default":  true
+                     },
+                     {
+                         "key":  "support_info",
+                         "label":  "Поддержка разработчика",
+                         "type":  "textarea",
+                         "default":  "🤘 Нравится плагин? Подкинь рыжебородому разрабу на чай и новые идеи! Даже небольшая поддержка помогает развитию проекта!\n\n🧡 Поддержать разработчика на Boosty: https://boosty.to/snr93/donate"
+                     },
+                     {
+                         "key":  "ai_filter_summary",
+                         "label":  "Фильтр ИИ в «Моей волне» по профилям",
+                         "type":  "textarea",
+                         "default":  "Появится после распознавания голоса."
+                     },
+                     {
+                         "key":  "account_bindings",
+                         "label":  "Привязанные профили и аккаунты",
+                         "type":  "textarea",
+                         "default":  ""
+                     }
+                 ],
+    "actions":  [
+                    {
+                        "id":  "connect",
+                        "label":  "Подключить аккаунт Яндекса"
+                    },
+                    {
+                        "id":  "manage-accounts",
+                        "label":  "Аккаунты Яндекса"
+                    },
+                    {
+                        "id":  "manage-voices",
+                        "label":  "Распознанные голоса"
+                    },
+                    {
+                        "id":  "manage-ai-filter",
+                        "label":  "ИИ для каждого профиля"
+                    },
+                    {
+                        "id":  "bind-account",
+                        "label":  "Привязать голос к аккаунту"
+                    },
+                    {
+                        "id":  "remove-binding",
+                        "label":  "Удалить привязку голоса"
+                    },
+                    {
+                        "id":  "disconnect",
+                        "label":  "Отключить аккаунт"
+                    }
+                ]
+}
